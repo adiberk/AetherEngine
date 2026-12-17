@@ -23,14 +23,26 @@ public enum PassthroughQuiet: String, Sendable, Hashable, CaseIterable {
 
 /// How a lead-in ends as its track starts (`AetherEngine.passthroughHandOver`).
 public enum PassthroughHandOver: String, Sendable, Hashable, CaseIterable {
+    /// Each by its cause, as heard clean on the owner's bar (2026-12-17): a load's (and the one owed after
+    /// an interruption, which starts as a load's) at the track's sound, `atTrackSound`; a pause's (a skip,
+    /// a scan, a scrub and the chapters' row all hold the film paused) played out first, `drained`. The
+    /// other two force one way for both, to compare by ear.
+    case byCause
     /// It plays on while the host starts and stops at once as the track's sound begins (the native
     /// host playing, the software clock starting): a few milliseconds of both, never a silent stretch.
-    /// Heard on the owner's bar, 2026-12-17: Dolby Digital and Dolby Digital Plus started clean this way,
-    /// and with about 0.2 s of nothing between the two (`drained`), two seconds of static every time.
+    /// Heard on the owner's bar, 2026-12-17: a load's start was clean this way, and with about 0.2 s of
+    /// nothing between the two (`drained`), two seconds of static every time; after a skip, a quick static.
     case atTrackSound
     /// It plays to the end of its last whole burst and leaves the output before the host starts: no two
-    /// sounds at once, a silent stretch of about 0.2 s plus the host's start. Kept to compare by ear.
+    /// sounds at once, a silent stretch of about 0.2 s plus the host's start. Heard clean after a pause
+    /// and a skip, the bar holding through the gap once it has decoded the track.
     case drained
+
+    /// The way a lead-in started for `cause` ends.
+    func way(for cause: PassthroughCarrier.LeadInCause) -> PassthroughHandOver {
+        guard self == .byCause else { return self }
+        return cause == .paused ? .drained : .atTrackSound
+    }
 }
 
 /// The bytes of the quiet bursts, as the carrier's samples (16-bit little-endian words, two channels).

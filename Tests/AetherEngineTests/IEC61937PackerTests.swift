@@ -562,14 +562,16 @@ final class IEC61937PackerTests: XCTestCase {
         XCTAssertEqual(output.played.last, QuietBursts.loop(.pauseBursts, for: .dolbyDigitalPlus))
     }
 
-    func testByDefaultTheLeadInPlaysOnThroughAHandOverAndStopsAtOnceAsTheTracksSoundBegins() async {
+    func testByDefaultALoadsLeadInPlaysOnUntilTheTracksSoundAndAPausesIsPlayedOutFirst() async {
         let output = FakeQuietOutput()
         let clock = TestClock()
         let carrier = PassthroughCarrier(session: FakeSession(), quietOutput: output, now: { clock.now })
         let film = ObjectIdentifier(output)
-        XCTAssertEqual(carrier.handOverWay, .atTrackSound, "heard clean on the owner's bar: no silent stretch before the track")
+        XCTAssertEqual(carrier.handOverWay, .byCause, "each as heard clean on the owner's bar (2026-12-17)")
         carrier.leadInBursts = .pauseBursts
         XCTAssertEqual(carrier.hold(), .held)
+
+        // A load's: no silent stretch before the track (drained, every load started with static).
         XCTAssertTrue(carrier.startLeadIn(.load, format: .dolbyDigitalPlus))
         await carrier.handOver(to: "the track's start", endingOnly: .load)
         XCTAssertEqual(output.finishes, 0, "never played out ahead of the track")
@@ -580,16 +582,28 @@ final class IEC61937PackerTests: XCTestCase {
         XCTAssertLessThanOrEqual(carrier.lastGap ?? 1, 0, "both at once, if anything: never a gap")
         carrier.rendering(film, false, what: "the film's sound")
 
-        // The other way, for the ears to compare: played out first, a gap after it.
-        carrier.handOverWay = .drained
+        // A pause's (a skip holds the film paused): played out first (at the track's sound, a skip started
+        // with static), a gap after it, which the bar holds through once it has decoded the track.
         XCTAssertTrue(carrier.startLeadIn(.paused))
-        let handedOver = Task { await carrier.handOver(to: "play", endingOnly: .paused) }
-        for _ in 0..<100 where output.finishes == 0 { await Task.yield() }
-        output.playedOut()
-        await handedOver.value
+        await handOver(carrier, output, to: "play", endingOnly: .paused)
+        XCTAssertEqual(output.finishes, 1)
         clock.now += 0.2
         carrier.rendering(film, true, what: "the film's sound")
         XCTAssertEqual(carrier.lastGap ?? 0, 0.2, accuracy: 0.001, "the silent stretch between, signed")
+        carrier.rendering(film, false, what: "the film's sound")
+
+        // Forced for a launch: one way for both.
+        carrier.handOverWay = .atTrackSound
+        XCTAssertTrue(carrier.startLeadIn(.paused))
+        await carrier.handOver(to: "play", endingOnly: .paused)
+        XCTAssertEqual(output.finishes, 1, "a pause's too plays on until the track's sound")
+        carrier.rendering(film, true, what: "the film's sound")
+        XCTAssertEqual(output.stops, 2)
+        carrier.rendering(film, false, what: "the film's sound")
+        carrier.handOverWay = .drained
+        XCTAssertTrue(carrier.startLeadIn(.load, format: .dolbyDigitalPlus))
+        await handOver(carrier, output, to: "the track's start", endingOnly: .load)
+        XCTAssertEqual(output.finishes, 2, "a load's too played out first")
     }
 
     func testAHandOverThatNeverHearsItsEndGoesOnAfterItsLimit() async {

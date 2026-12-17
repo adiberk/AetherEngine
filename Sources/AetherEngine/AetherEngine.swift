@@ -949,8 +949,8 @@ public final class AetherEngine: ObservableObject {
 
     /// The one start of a passed-through track after its load's lead-in (a load, a rebuild, another
     /// sound track): held until the lead-in has played its minimum and the item can play, then handed
-    /// over the way `passthroughHandOver` says (by default it plays on, and the track's sound stops it as
-    /// it begins; drained, it leaves the output first), and the caller starts the host. Nothing waits
+    /// over the way `passthroughHandOver` says (by default a load's plays on, and the track's sound stops
+    /// it as it begins), and the caller starts the host. Nothing waits
     /// where no load's lead-in plays. Throws when the load was superseded while it waited.
     func startAfterLeadIn(gen: UInt64, isReady: @MainActor () -> Bool) async throws {
         let carrier = PassthroughCarrier.shared
@@ -1007,8 +1007,8 @@ public final class AetherEngine: ObservableObject {
         set { PassthroughCarrier.shared.leadInBursts = newValue }
     }
 
-    /// How the lead-in ends as its track starts (default `.atTrackSound`: it plays on and stops at once as
-    /// the track's sound begins). Set by the host.
+    /// How the lead-in ends as its track starts (default `.byCause`: a load's plays on and stops at once as
+    /// the track's sound begins, a pause's is played out first). Set by the host.
     nonisolated public static var passthroughHandOver: PassthroughHandOver {
         get { PassthroughCarrier.shared.handOverWay }
         set { PassthroughCarrier.shared.handOverWay = newValue }

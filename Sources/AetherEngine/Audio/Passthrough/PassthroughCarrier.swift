@@ -53,10 +53,11 @@ extension AVAudioSession: CarrierSession {
 /// with anything is noise, and never around anything not passed through.
 ///
 /// Every change of what the output carries goes one way (`handOver(to:endingOnly:)`): the lead-in
-/// has played its minimum (`leadInMinimum`, a load's), and then by default it plays on while the host
-/// starts and stops at once as the track's sound begins (`rendering(_:_:what:)`), so the receiver never
-/// meets a silent stretch between them; or, the other way (`PassthroughHandOver.drained`), it ends on the
-/// edge of its last whole burst and leaves the output before the track starts.
+/// has played its minimum (`leadInMinimum`, a load's), and then it ends by its cause (`PassthroughHandOver`):
+/// a load's plays on while the host starts and stops at once as the track's sound begins
+/// (`rendering(_:_:what:)`), so the receiver never meets a silent stretch before a track it hasn't
+/// decoded yet; a pause's ends on the edge of its last whole burst and leaves the output before the track
+/// plays on.
 final class PassthroughCarrier: @unchecked Sendable {
     #if os(iOS) || os(tvOS)
     static let shared: PassthroughCarrier = {
@@ -98,7 +99,7 @@ final class PassthroughCarrier: @unchecked Sendable {
     private var before: (rate: Double, channels: Int, multichannel: Bool)?
     private let quietOutput: (any QuietOutput)?
     private var leadInChoice: PassthroughQuiet?
-    private var way = PassthroughHandOver.atTrackSound
+    private var way = PassthroughHandOver.byCause
     private var leadIn: (kind: PassthroughQuiet, cause: LeadInCause, since: Date)?
     /// The passed-through track's format, from its load until it stops: what a pause's lead-in is made for.
     private var leadInFormat: PassthroughFormat?
@@ -222,13 +223,21 @@ final class PassthroughCarrier: @unchecked Sendable {
     /// is stopped). So the track's first burst never meets the lead-in's last at the output, and no
     /// burst is cut. The caller starts the track after this.
     func handOver(to what: String, endingOnly cause: LeadInCause? = nil) async {
-        if handOverWay == .atTrackSound {
+        if playsOnToTheTracksSound(cause) {
             // It plays on: the track's sound stops it as it begins (`rendering`).
             return
         }
         guard let ending = takeLeadIn(cause) else { return }
         let left = await Self.playOut(ending.output, within: playOutLimit)
         handedOver(ending, left: left, to: what)
+    }
+
+    /// Whether the lead-in of `cause` (any, for nil) that plays ends at the track's sound, by the way asked.
+    private func playsOnToTheTracksSound(_ cause: LeadInCause?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let leadIn, cause == nil || leadIn.cause == cause else { return false }
+        return way.way(for: leadIn.cause) == .atTrackSound
     }
 
     private struct Ending {
@@ -330,7 +339,7 @@ final class PassthroughCarrier: @unchecked Sendable {
             EngineLog.emit("[Passthrough] gap " + String(format: "%+.1f ms", gap! * 1000) + " (negative: both at once): "
                            + "\(what) began, the lead-in \(leadIn.kind.rawValue) stopped at once after "
                            + String(format: "%.3f s", began.timeIntervalSince(leadIn.since))
-                           + (way == .drained ? " (the drained way was asked: nothing had handed it over)" : ""), category: .engine)
+                           + (way.way(for: leadIn.cause) == .drained ? " (it was to be played out first: nothing had handed it over)" : ""), category: .engine)
         } else if let gaveWay {
             gap = began.timeIntervalSince(gaveWay.at)
             EngineLog.emit("[Passthrough] gap " + String(format: "%+.1f ms", gap! * 1000) + " (negative: both at once): "
