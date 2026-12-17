@@ -92,10 +92,10 @@ final class AudioOutput: @unchecked Sendable {
     /// Every rate write goes through here. Called with `lock` held.
     private func commandRate(_ rate: Float, time: CMTime, atHostTime host: CMTime? = nil) {
         commandedRate = rate
-        // Every start of this clock comes through here: a passed-through title's lead-in stops before
-        // the renderer plays anything, and none starts while it does.
+        // Every start of this clock comes through here: the engine has handed a passed-through title's
+        // lead-in over before it (`startAfterLeadIn`, `play()`); one still playing is stopped at once,
+        // and none starts while the clock runs.
         if rate != 0 {
-            PassthroughCarrier.shared.giveWay(to: "the software clock")
             PassthroughCarrier.shared.rendering(ObjectIdentifier(self), true, what: "the software clock")
         }
         if let host {

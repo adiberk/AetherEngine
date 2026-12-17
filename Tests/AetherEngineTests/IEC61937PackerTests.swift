@@ -323,6 +323,7 @@ final class IEC61937PackerTests: XCTestCase {
         var ioBufferDuration = 0.0213
         var wrapsInMAT = false
         var asks = 0
+        var leavesByHDMI = true
 
         func ask(multichannel: Bool, sampleRate: Double, channels: Int?, activate: Bool) throws {
             asks += 1
@@ -483,16 +484,125 @@ final class IEC61937PackerTests: XCTestCase {
         }
     }
 
-    /// An output that says what it was asked to play.
-    private final class FakeQuietOutput: QuietOutput {
+    /// An output that says what it was asked to play, and plays out a finish only when told
+    /// (`playedOut()`), as the real one does once its last words have left the output.
+    private final class FakeQuietOutput: QuietOutput, @unchecked Sendable {
         var played: [Data] = []
         var isPlaying = false
+        var finishes = 0
+        var stops = 0
+        private var playingOut: (@Sendable () -> Void)?
         func play(_ loop: Data) -> Bool {
             played.append(loop)
             isPlaying = true
             return true
         }
-        func stop() { isPlaying = false }
+        func stop() {
+            stops += 1
+            isPlaying = false
+            playingOut = nil
+        }
+        func finish(_ done: @escaping @Sendable () -> Void) {
+            finishes += 1
+            playingOut = done
+        }
+        /// The last whole burst has left the output.
+        func playedOut() {
+            guard playingOut != nil else { return }
+            isPlaying = false
+            let done = playingOut
+            playingOut = nil
+            done?()
+        }
+    }
+
+    /// A clock the test moves.
+    private final class TestClock: @unchecked Sendable {
+        var now = Date(timeIntervalSinceReferenceDate: 0)
+    }
+
+    func testAHandOverWaitsForTheLeadInsMinimumThenEndsOnItsLastWholeBurstAndWaitsForItToLeave() async {
+        let output = FakeQuietOutput()
+        let clock = TestClock()
+        let carrier = PassthroughCarrier(session: FakeSession(), quietOutput: output, now: { clock.now })
+        carrier.leadInBursts = .pauseBursts
+        carrier.leadInMinimum = 1.5
+        XCTAssertEqual(carrier.hold(), .held)
+        XCTAssertNil(carrier.minimumRemaining(.load), "no lead-in, nothing to wait for")
+        XCTAssertTrue(carrier.startLeadIn(.load, format: .dolbyDigitalPlus))
+        clock.now += 0.5
+        XCTAssertEqual(carrier.minimumRemaining(.load) ?? -1, 1.0, accuracy: 0.001, "counted from when it began")
+        XCTAssertNil(carrier.minimumRemaining(.paused), "only its own cause's")
+        clock.now += 2
+        XCTAssertEqual(carrier.minimumRemaining(.load), 0, "a load that took longer waits no more")
+
+        let handedOver = Task { await carrier.handOver(to: "the film", endingOnly: .load) }
+        for _ in 0..<100 where output.finishes == 0 { await Task.yield() }
+        XCTAssertEqual(output.finishes, 1, "played out to the end of its last whole burst, never cut")
+        XCTAssertEqual(output.stops, 0)
+        XCTAssertTrue(output.isPlaying, "its last words still coming out of the output")
+        XCTAssertNil(carrier.leadInPlaying, "ended: nothing more of it is queued")
+        output.playedOut()
+        await handedOver.value
+        XCTAssertNil(carrier.leadInPlaying)
+        XCTAssertTrue(carrier.startLeadIn(.paused), "a pause's lead-in after it, as before")
+        await carrier.handOver(to: "the film", endingOnly: .load)
+        XCTAssertEqual(output.finishes, 1, "a load's hand-over leaves a pause's alone")
+    }
+
+    func testALeadInStopsAtOnceWhenTheOutputIsTakenOrLeavesHDMIAndTheNextPlayOwesOne() {
+        let session = FakeSession()
+        let output = FakeQuietOutput()
+        let carrier = PassthroughCarrier(session: session, quietOutput: output)
+        carrier.leadInBursts = .pauseBursts
+        XCTAssertEqual(carrier.hold(), .held)
+        XCTAssertFalse(carrier.takeOwedLeadIn(), "nothing disturbed yet")
+        XCTAssertTrue(carrier.startLeadIn(.load, format: .dolbyDigitalPlus))
+        carrier.setAside("an interruption began")
+        XCTAssertEqual(output.stops, 1, "the output is someone else's now: stopped where it is")
+        XCTAssertNil(carrier.leadInPlaying)
+        XCTAssertTrue(carrier.takeOwedLeadIn(), "the receiver heard something else: the next play leads in again")
+        XCTAssertFalse(carrier.takeOwedLeadIn(), "once")
+        session.leavesByHDMI = false
+        carrier.routeChanged()
+        XCTAssertFalse(carrier.startLeadIn(.paused), "bursts never go to headphones or AirPlay")
+        XCTAssertTrue(carrier.takeOwedLeadIn())
+        session.leavesByHDMI = true
+        XCTAssertTrue(carrier.startLeadIn(.paused), "back on HDMI, the title's format kept")
+        XCTAssertEqual(output.played.last, QuietBursts.loop(.pauseBursts, for: .dolbyDigitalPlus))
+    }
+
+    func testAHandOverThatNeverHearsItsEndGoesOnAfterItsLimit() async {
+        let output = FakeQuietOutput()
+        let carrier = PassthroughCarrier(session: FakeSession(), quietOutput: output)
+        carrier.leadInBursts = .pauseBursts
+        carrier.playOutLimit = 0.05
+        XCTAssertEqual(carrier.hold(), .held)
+        XCTAssertTrue(carrier.startLeadIn(.paused, format: .dts))
+        await carrier.handOver(to: "play", endingOnly: .paused)
+        XCTAssertEqual(output.stops, 1, "stopped once its limit passed: an output the system stopped says nothing")
+        XCTAssertNil(carrier.leadInPlaying)
+    }
+
+    func testAPassedThroughStartWaitsForTheMinimumAndTheItemUpToItsLimit() {
+        XCTAssertTrue(AetherEngine.leadInHoldsStart(minimumRemaining: 0.4, isReady: true, waited: 0, limit: 4))
+        XCTAssertTrue(AetherEngine.leadInHoldsStart(minimumRemaining: 0, isReady: false, waited: 1, limit: 4), "the item not ready: no sound to start yet")
+        XCTAssertFalse(AetherEngine.leadInHoldsStart(minimumRemaining: 0, isReady: true, waited: 1, limit: 4))
+        XCTAssertFalse(AetherEngine.leadInHoldsStart(minimumRemaining: 0, isReady: false, waited: 4, limit: 4), "past its limit the start goes on (the engine's own readiness gate plays to get ready)")
+        XCTAssertFalse(AetherEngine.leadInHoldsStart(minimumRemaining: nil, isReady: false, waited: 0, limit: 4), "no lead-in, no hold")
+    }
+
+    func testTheQuietQueueHoldsWholeLoopsAndEndsOnZeros() {
+        for format in PassthroughFormat.allCases {
+            for quiet in PassthroughQuiet.allCases {
+                let loop = QuietBursts.loop(quiet, for: format)
+                let chunk = QuietBursts.chunk(of: loop)
+                XCTAssertEqual(chunk.count % loop.count, 0, "whole loops, so it ends on a burst's edge")
+                XCTAssertEqual(chunk.prefix(loop.count), loop)
+                XCTAssertGreaterThanOrEqual(chunk.count / IEC61937Packer.bytesPerFrame, QuietBursts.chunkFrames)
+            }
+        }
+        XCTAssertTrue(QuietBursts.tail.allSatisfy { $0 == 0 }, "what the output plays after the last burst: nothing")
     }
 
     func testALeadInPlaysOnlyWhenChosenOnAHeldCarrierWithNothingRendering() {
@@ -517,7 +627,7 @@ final class IEC61937PackerTests: XCTestCase {
         XCTAssertEqual(carrier.leadInPlaying?.cause, .paused, "and takes the new cause")
     }
 
-    func testALoadsLeadInGivesWayWhenItsItemIsReadyAndAPausesOnlyAsItPlaysOn() {
+    func testALoadsLeadInGivesWayOnlyToItsLoadsStartAndAPausesOnlyAsItPlaysOn() async {
         let session = FakeSession()
         let output = FakeQuietOutput()
         let carrier = PassthroughCarrier(session: session, quietOutput: output)
@@ -526,16 +636,16 @@ final class IEC61937PackerTests: XCTestCase {
 
         XCTAssertTrue(carrier.startLeadIn(.load, format: .dolbyDigitalPlus))
         XCTAssertEqual(output.played.last, QuietBursts.loop(.encodedSilence, for: .dolbyDigitalPlus))
-        carrier.giveWay(to: "play", endingOnly: .paused)
-        XCTAssertTrue(output.isPlaying, "a play doesn't end a load's: its item isn't ready")
-        carrier.giveWay(to: "the item", endingOnly: .load)
+        await handOver(carrier, output, to: "play", endingOnly: .paused)
+        XCTAssertTrue(output.isPlaying, "a play doesn't end a load's: its start does")
+        await handOver(carrier, output, to: "the film", endingOnly: .load)
         XCTAssertFalse(output.isPlaying)
         XCTAssertNil(carrier.leadInPlaying)
 
         XCTAssertTrue(carrier.startLeadIn(.paused))
-        carrier.giveWay(to: "the item", endingOnly: .load)
-        XCTAssertTrue(output.isPlaying, "a paused title's item is ready already: only playing on ends it")
-        carrier.giveWay(to: "play", endingOnly: .paused)
+        await handOver(carrier, output, to: "the film", endingOnly: .load)
+        XCTAssertTrue(output.isPlaying, "a paused title's start is behind it: only playing on ends it")
+        await handOver(carrier, output, to: "play", endingOnly: .paused)
         XCTAssertFalse(output.isPlaying)
 
         // Sound starting by any way at all stops it; so do a stop and the carrier going.
@@ -544,8 +654,11 @@ final class IEC61937PackerTests: XCTestCase {
         XCTAssertFalse(output.isPlaying)
         carrier.rendering(ObjectIdentifier(session), false, what: "Control Center's play")
         XCTAssertTrue(carrier.startLeadIn(.load, format: .dolbyDigitalPlus))
+        let finishes = output.finishes
         carrier.endLeadIn("the title stopped")
-        XCTAssertFalse(output.isPlaying)
+        XCTAssertNil(carrier.leadInPlaying)
+        XCTAssertEqual(output.finishes, finishes + 1, "a stop plays it out to its last whole burst too")
+        output.playedOut()
         XCTAssertFalse(carrier.startLeadIn(.paused), "a stopped title has no track to lead into")
         XCTAssertTrue(carrier.startLeadIn(.load, format: .dolbyDigitalPlus))
         carrier.release()
@@ -553,14 +666,14 @@ final class IEC61937PackerTests: XCTestCase {
         XCTAssertNil(carrier.leadInPlaying)
     }
 
-    func testADTSTitlesLeadInIsMadeForDTSAtItsLoadAndItsPauses() {
+    func testADTSTitlesLeadInIsMadeForDTSAtItsLoadAndItsPauses() async {
         let output = FakeQuietOutput()
         let carrier = PassthroughCarrier(session: FakeSession(), quietOutput: output)
         carrier.leadInBursts = .byFormat
         XCTAssertEqual(carrier.hold(), .held)
         XCTAssertTrue(carrier.startLeadIn(.load, format: .dts))
         XCTAssertEqual(output.played.last, QuietBursts.loop(.encodedSilence, for: .dts))
-        carrier.giveWay(to: "the item", endingOnly: .load)
+        await handOver(carrier, output, to: "the film", endingOnly: .load)
         XCTAssertTrue(carrier.startLeadIn(.paused))
         XCTAssertEqual(output.played.last, QuietBursts.loop(.encodedSilence, for: .dts), "a pause's is the load's format's")
         carrier.endLeadIn("the title stopped")
@@ -579,6 +692,15 @@ final class IEC61937PackerTests: XCTestCase {
         session.wrapsInMAT = true
         XCTAssertEqual(carrier.hold(), .refused(.outputWrapsInDolbyMAT))
         XCTAssertFalse(output.isPlaying, "bursts on an output that wraps everything in MAT are noise")
+    }
+
+    /// Hands over, playing the output out as soon as it is asked to finish.
+    private func handOver(_ carrier: PassthroughCarrier, _ output: FakeQuietOutput, to what: String, endingOnly cause: PassthroughCarrier.LeadInCause) async {
+        let finishes = output.finishes
+        let task = Task { await carrier.handOver(to: what, endingOnly: cause) }
+        for _ in 0..<100 where output.finishes == finishes { await Task.yield() }
+        output.playedOut()
+        await task.value
     }
 
     func testBurstsAreLaidEndToEndFromTheFirstPacketAndFollowAJump() {

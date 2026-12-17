@@ -2794,6 +2794,9 @@ extension AetherEngine {
                 )
                 presentCurrentLayer()
                 // Keep the latest transport intent if play/pause changed while the rebuild awaited I/O.
+                if transportIntentUnderReconstruction ?? resumesPlaying {
+                    try await startAfterLeadIn(gen: gen) { self.softwareHost?.isReady ?? true }
+                }
                 if transportIntentUnderReconstruction ?? resumesPlaying { softwareHost?.play() }
                 else { softwareHost?.pause() }
             } else {
@@ -2886,6 +2889,9 @@ extension AetherEngine {
                     settleCap: loadedOptions.isLive ? .standard : .awaitObservedEnd,
                     isCurrent: { self.loadGeneration == gen })
                 try checkLoadCurrent(gen)
+                if transportIntentUnderReconstruction ?? resumesPlaying {
+                    try await startAfterLeadIn(gen: gen) { self.nativeHost?.isReady ?? true }
+                }
                 if transportIntentUnderReconstruction ?? resumesPlaying { nativeHost?.play() }
                 else { nativeHost?.pause() }
             }

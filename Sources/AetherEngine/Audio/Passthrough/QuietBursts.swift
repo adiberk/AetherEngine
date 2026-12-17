@@ -56,6 +56,26 @@ enum QuietBursts {
         }
     }
 
+    // MARK: - How the output queues them
+
+    /// What the output queues at a time: whole loops (so wherever it stops queueing, it ends on a
+    /// burst's edge), at least 20 ms of carrier.
+    static let chunkFrames = IEC61937Packer.carrierRate / 50
+    /// How many chunks it keeps queued: 60 ms ahead of the render thread's ask, and as much to play
+    /// out at a hand-over.
+    static let chunksAhead = 3
+
+    /// `loop` repeated to at least `chunkFrames`, whole loops only.
+    static func chunk(of loop: Data) -> Data {
+        let loopFrames = max(1, loop.count / IEC61937Packer.bytesPerFrame)
+        let times = (chunkFrames + loopFrames - 1) / loopFrames
+        return Data((0..<times).flatMap { _ in loop })
+    }
+
+    /// Zeros after the last burst, 5 ms: what IEC 61937 puts between bursts anyway, played only so the
+    /// output can say when everything before it has left (`QuietOutput.finish`).
+    static let tail = Data(count: IEC61937Packer.carrierRate / 200 * IEC61937Packer.bytesPerFrame)
+
     // MARK: - Pause bursts (IEC 61937-1, data type 3)
 
     /// A pause burst's repetition period, in carrier frames, for the stream it stands in for: 3 for DTS
