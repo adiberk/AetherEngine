@@ -1,13 +1,13 @@
 import Foundation
 
-/// What the carrier plays while the host plays nothing, so a receiver goes into its decoder before a
-/// passed-through track's first burst and stays there (`AetherEngine.quietPassthroughCarrier(_:)`).
+/// What the carrier plays around a passed-through title, from its load until just before the track's
+/// first burst and while it is paused, so a receiver goes into its decoder before the track's bursts
+/// come (`AetherEngine.passthroughLeadIn`).
 ///
 /// A receiver fed the bursts as plain PCM (the carrier says nothing else) has to find them in the
 /// words before it decodes: on the owner's soundbar that took one to two seconds of static at the
 /// start of every clip, and a session's first clip, four seconds long, was over before it locked on
-/// (2026-12-17). Once it has locked on it stays so across seconds of silence. So the carrier plays
-/// quiet bursts from the moment it is held.
+/// (2026-12-17). Once it has locked on it stays so across seconds of silence.
 public enum PassthroughQuiet: String, Sendable, Hashable, CaseIterable {
     /// IEC 61937-1 pause bursts: no audio in them at all. A receiver that still plays them as PCM
     /// plays a constant and a 48 kHz tone, nothing anyone hears.

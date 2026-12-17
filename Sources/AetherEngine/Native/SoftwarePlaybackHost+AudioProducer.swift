@@ -36,6 +36,8 @@ extension SoftwarePlaybackHost {
                 case .held:
                     if let producer = SoftwarePassthroughProducer(format: format, stream: stream) {
                         audioPassthroughRefusal = nil
+                        // The receiver hears the lead-in from here until the clock starts.
+                        PassthroughCarrier.shared.startLeadIn(.load)
                         EngineLog.emit("[SWHost] audio: passed through as IEC 61937 bursts on a 2-channel "
                                        + "\(IEC61937Packer.carrierRate) Hz carrier", category: .swPlayback)
                         return (producer, .passthrough(format))

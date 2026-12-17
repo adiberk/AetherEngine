@@ -69,6 +69,7 @@ final class AudioOutput: @unchecked Sendable {
         if let automaticFlushObserver {
             NotificationCenter.default.removeObserver(automaticFlushObserver)
         }
+        PassthroughCarrier.shared.rendering(ObjectIdentifier(self), false, what: "the software clock")
     }
 
     /// The synchronizer's rate. A stopped clock and a running clock whose timebase has stalled read
@@ -91,11 +92,18 @@ final class AudioOutput: @unchecked Sendable {
     /// Every rate write goes through here. Called with `lock` held.
     private func commandRate(_ rate: Float, time: CMTime, atHostTime host: CMTime? = nil) {
         commandedRate = rate
+        // Every start of this clock comes through here: a passed-through title's lead-in stops before
+        // the renderer plays anything, and none starts while it does.
+        if rate != 0 {
+            PassthroughCarrier.shared.giveWay(to: "the software clock")
+            PassthroughCarrier.shared.rendering(ObjectIdentifier(self), true, what: "the software clock")
+        }
         if let host {
             synchronizer.setRate(rate, time: time, atHostTime: host)
         } else {
             synchronizer.setRate(rate, time: time)
         }
+        if rate == 0 { PassthroughCarrier.shared.rendering(ObjectIdentifier(self), false, what: "the software clock") }
     }
 
     /// AE#395: the renderer's own view of its queue, for the diagnostic line: `status/sufficient/error`.

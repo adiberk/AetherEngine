@@ -8,7 +8,7 @@ import AetherLibavcodec
 /// its SHA-256 and size), and the rules the player leans on: TrueHD four times tighter on the carrier,
 /// Dolby Digital at four times its period, DTS's core-only fallback, E-AC-3's grouping, what may be
 /// sent, the clock fed only by what was packed, the carrier held until the host gives it back, and
-/// the quiet bursts it plays while the host plays nothing.
+/// and the lead-in of quiet bursts it plays around a passed-through title.
 final class IEC61937PackerTests: XCTestCase {
 
     private static let clips = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("PassthroughClips")
@@ -439,37 +439,70 @@ final class IEC61937PackerTests: XCTestCase {
         func stop() { isPlaying = false }
     }
 
-    func testQuietBurstsPlayOnlyOnAHeldCarrierAndStopWhenItIsGivenBack() {
+    func testALeadInPlaysOnlyWhenChosenOnAHeldCarrierWithNothingRendering() {
         let session = FakeSession()
         let output = FakeQuietOutput()
         let carrier = PassthroughCarrier(session: session, quietOutput: output)
-        XCTAssertFalse(carrier.quiet(.pauseBursts), "never on a carrier not held")
-        XCTAssertTrue(output.played.isEmpty)
+        let film = ObjectIdentifier(output)
+        carrier.leadInBursts = .pauseBursts
+        XCTAssertFalse(carrier.startLeadIn(.load), "never on a carrier not held")
         XCTAssertEqual(carrier.hold(), .held)
-        XCTAssertTrue(carrier.quiet(.pauseBursts))
+        carrier.leadInBursts = nil
+        XCTAssertFalse(carrier.startLeadIn(.load), "none chosen: none plays")
+        XCTAssertTrue(output.played.isEmpty)
+        carrier.leadInBursts = .pauseBursts
+        carrier.rendering(film, true, what: "a film")
+        XCTAssertFalse(carrier.startLeadIn(.paused), "never while the engine's sound renders")
+        carrier.rendering(film, false, what: "a film")
+        XCTAssertTrue(carrier.startLeadIn(.load))
         XCTAssertEqual(output.played, [QuietBursts.loop(.pauseBursts)])
-        XCTAssertEqual(carrier.quietPlaying, .pauseBursts)
-        XCTAssertTrue(carrier.quiet(.pauseBursts))
-        XCTAssertEqual(output.played.count, 1, "asked again, the same loop carries on untouched")
-        output.isPlaying = false
-        XCTAssertTrue(carrier.quiet(.pauseBursts))
-        XCTAssertEqual(output.played.count, 2, "an output the system stopped starts again")
-        carrier.hush()
-        XCTAssertFalse(output.isPlaying)
-        XCTAssertNil(carrier.quietPlaying)
-        XCTAssertTrue(carrier.quiet(.encodedSilence))
-        XCTAssertEqual(output.played.last, QuietBursts.loop(.encodedSilence))
-        carrier.release()
-        XCTAssertFalse(output.isPlaying, "given back, the carrier plays nothing")
-        XCTAssertNil(carrier.quietPlaying)
+        XCTAssertTrue(carrier.startLeadIn(.paused))
+        XCTAssertEqual(output.played.count, 1, "one already playing carries on untouched")
+        XCTAssertEqual(carrier.leadInPlaying?.cause, .paused, "and takes the new cause")
     }
 
-    func testACarrierRefusedOnAskingAgainStopsTheQuietBursts() {
+    func testALoadsLeadInGivesWayWhenItsItemIsReadyAndAPausesOnlyAsItPlaysOn() {
         let session = FakeSession()
         let output = FakeQuietOutput()
         let carrier = PassthroughCarrier(session: session, quietOutput: output)
+        carrier.leadInBursts = .encodedSilence
         XCTAssertEqual(carrier.hold(), .held)
-        XCTAssertTrue(carrier.quiet(.pauseBursts))
+
+        XCTAssertTrue(carrier.startLeadIn(.load))
+        XCTAssertEqual(output.played.last, QuietBursts.loop(.encodedSilence))
+        carrier.giveWay(to: "play", endingOnly: .paused)
+        XCTAssertTrue(output.isPlaying, "a play doesn't end a load's: its item isn't ready")
+        carrier.giveWay(to: "the item", endingOnly: .load)
+        XCTAssertFalse(output.isPlaying)
+        XCTAssertNil(carrier.leadInPlaying)
+
+        XCTAssertTrue(carrier.startLeadIn(.paused))
+        carrier.giveWay(to: "the item", endingOnly: .load)
+        XCTAssertTrue(output.isPlaying, "a paused title's item is ready already: only playing on ends it")
+        carrier.giveWay(to: "play", endingOnly: .paused)
+        XCTAssertFalse(output.isPlaying)
+
+        // Sound starting by any way at all stops it; so do a stop and the carrier going.
+        XCTAssertTrue(carrier.startLeadIn(.paused))
+        carrier.rendering(ObjectIdentifier(session), true, what: "Control Center's play")
+        XCTAssertFalse(output.isPlaying)
+        carrier.rendering(ObjectIdentifier(session), false, what: "Control Center's play")
+        XCTAssertTrue(carrier.startLeadIn(.load))
+        carrier.endLeadIn("the title stopped")
+        XCTAssertFalse(output.isPlaying)
+        XCTAssertTrue(carrier.startLeadIn(.load))
+        carrier.release()
+        XCTAssertFalse(output.isPlaying, "given back, the carrier plays nothing")
+        XCTAssertNil(carrier.leadInPlaying)
+    }
+
+    func testACarrierRefusedOnAskingAgainStopsTheLeadIn() {
+        let session = FakeSession()
+        let output = FakeQuietOutput()
+        let carrier = PassthroughCarrier(session: session, quietOutput: output)
+        carrier.leadInBursts = .pauseBursts
+        XCTAssertEqual(carrier.hold(), .held)
+        XCTAssertTrue(carrier.startLeadIn(.load))
         session.wrapsInMAT = true
         XCTAssertEqual(carrier.hold(), .refused(.outputWrapsInDolbyMAT))
         XCTAssertFalse(output.isPlaying, "bursts on an output that wraps everything in MAT are noise")

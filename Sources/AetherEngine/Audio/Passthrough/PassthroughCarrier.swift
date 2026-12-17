@@ -39,9 +39,11 @@ extension AVAudioSession: CarrierSession {
 /// track plays as stereo at 192 kHz, and nothing in the engine writes the session's rate, channels or
 /// multichannel setting, nor lets the session go at a teardown.
 ///
-/// While the host plays nothing the carrier can play quiet bursts (`quiet(_:)`), so the receiver
-/// is already decoding when a track's first burst comes; the host stops them (`hush()`) before
-/// anything else sounds, since the output sums every sound and a burst summed with anything is noise.
+/// Around a passed-through title the carrier plays quiet bursts, the lead-in (`startLeadIn(_:)`):
+/// from the moment a load commits a track to passthrough until just before its first burst, and
+/// while it is paused, so the receiver is already decoding when the track's bursts come. Never
+/// while anything of the engine renders sound, since the output sums every sound and a burst summed
+/// with anything is noise, and never around anything not passed through.
 final class PassthroughCarrier: @unchecked Sendable {
     #if os(iOS) || os(tvOS)
     static let shared = PassthroughCarrier(session: AVAudioSession.sharedInstance(), quietOutput: QuietEngineOutput())
@@ -71,8 +73,12 @@ final class PassthroughCarrier: @unchecked Sendable {
     /// What the session had before the first hold: what a release puts back.
     private var before: (rate: Double, channels: Int, multichannel: Bool)?
     private let quietOutput: (any QuietOutput)?
-    private var quietNow: (kind: PassthroughQuiet, since: Date)?
-    private var hushedAt: Date?
+    private var leadInKind: PassthroughQuiet?
+    private var leadIn: (kind: PassthroughQuiet, cause: LeadInCause, since: Date)?
+    /// When the lead-in last gave way and to what, until the sound it gave way to began.
+    private var gaveWay: (at: Date, to: String)?
+    /// What of the engine renders sound now (a native host playing, a software clock running).
+    private var renderers: Set<ObjectIdentifier> = []
 
     init(session: (any CarrierSession)?, quietOutput: (any QuietOutput)? = nil) {
         self.session = session
@@ -81,46 +87,112 @@ final class PassthroughCarrier: @unchecked Sendable {
 
     var isHeld: Bool { lock.withLock { before != nil } }
 
-    /// The quiet bursts playing, if any.
-    var quietPlaying: PassthroughQuiet? { lock.withLock { quietOutput?.isPlaying == true ? quietNow?.kind : nil } }
+    // MARK: - The lead-in
 
-    /// Plays `kind` while the carrier is held; false when it isn't held (nothing plays) or the output
-    /// wouldn't start. Asked again while they play, the same bursts carry on untouched; an output the
-    /// system stopped (an interruption, the app away) starts again.
+    /// What starts a lead-in, and so what ends it: a load's ends as the film is ready to play (or its
+    /// clock starts), a pause's only as it plays on.
+    enum LeadInCause: String, Sendable {
+        case load
+        case paused
+    }
+
+    /// What the lead-in plays (`AetherEngine.passthroughLeadIn`), nil for none.
+    var leadInBursts: PassthroughQuiet? {
+        get { lock.withLock { leadInKind } }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            leadInKind = newValue
+            EngineLog.emit("[Passthrough] lead-in around a passed-through title: \(newValue?.rawValue ?? "none")", category: .engine)
+            if newValue == nil { endLocked("the lead-in was turned off") }
+        }
+    }
+
+    /// The lead-in playing, if any.
+    var leadInPlaying: (kind: PassthroughQuiet, cause: LeadInCause)? {
+        lock.withLock { quietOutput?.isPlaying == true ? leadIn.map { ($0.kind, $0.cause) } : nil }
+    }
+
+    /// Starts the lead-in for `cause`: only with a kind set, on a held carrier, and while nothing of the
+    /// engine renders sound. One already playing carries on and takes the new cause. False when none
+    /// plays.
     @discardableResult
-    func quiet(_ kind: PassthroughQuiet) -> Bool {
+    func startLeadIn(_ cause: LeadInCause) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard before != nil, let quietOutput else { return false }
-        if quietNow?.kind == kind, quietOutput.isPlaying { return true }
-        guard quietOutput.play(QuietBursts.loop(kind)) else {
-            quietNow = nil
+        guard let kind = leadInKind, before != nil, let quietOutput else { return false }
+        guard renderers.isEmpty else {
+            EngineLog.emit("[Passthrough] no lead-in for a \(cause.rawValue): the engine's sound still renders", category: .engine)
             return false
         }
-        let now = Date()
-        let silence = hushedAt.map { String(format: " after %.3f s of nothing", now.timeIntervalSince($0)) } ?? ""
-        EngineLog.emit("[Passthrough] quiet bursts \(kind.rawValue) on the carrier\(silence)", category: .engine)
-        quietNow = (kind, now)
-        hushedAt = nil
+        if let leadIn, leadIn.kind == kind, quietOutput.isPlaying {
+            self.leadIn = (kind, cause, leadIn.since)
+            return true
+        }
+        guard quietOutput.play(QuietBursts.loop(kind)) else {
+            leadIn = nil
+            return false
+        }
+        leadIn = (kind, cause, Date())
+        gaveWay = nil
+        EngineLog.emit("[Passthrough] lead-in \(kind.rawValue) for a \(cause.rawValue)", category: .engine)
         return true
     }
 
-    /// Stops the quiet bursts at once, if they play: before anything else is played.
-    func hush() {
+    /// Stops the lead-in at once if one plays (only a `cause` one, when given): the sound `to` names is
+    /// about to render.
+    func giveWay(to what: String, endingOnly cause: LeadInCause? = nil) {
         lock.lock()
         defer { lock.unlock() }
-        hushLocked()
+        guard let leadIn, cause == nil || leadIn.cause == cause else { return }
+        stopLocked()
+        let now = Date()
+        gaveWay = (now, what)
+        EngineLog.emit("[Passthrough] lead-in \(leadIn.kind.rawValue) gave way to \(what) after "
+                       + String(format: "%.3f s", now.timeIntervalSince(leadIn.since)), category: .engine)
+    }
+
+    /// Stops the lead-in and forgets it: the title stopped, another load began, the carrier went.
+    func endLeadIn(_ why: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        endLocked(why)
+    }
+
+    /// `renderer` (a native host, a software clock) starts or stops rendering sound. Starting, any
+    /// lead-in gives way at once, and the gap since the lead-in gave way is logged.
+    func rendering(_ renderer: ObjectIdentifier, _ on: Bool, what: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard on else {
+            renderers.remove(renderer)
+            return
+        }
+        renderers.insert(renderer)
+        if let leadIn {
+            stopLocked()
+            EngineLog.emit("[Passthrough] lead-in \(leadIn.kind.rawValue) stopped as \(what) began: nothing had made it give way",
+                           category: .engine)
+        } else if let gaveWay {
+            EngineLog.emit("[Passthrough] \(what) began "
+                           + String(format: "%.0f ms", Date().timeIntervalSince(gaveWay.at) * 1000)
+                           + " after the lead-in gave way to \(gaveWay.to)", category: .engine)
+        }
+        gaveWay = nil
     }
 
     /// Caller holds `lock`.
-    private func hushLocked() {
-        guard let quietNow else { return }
+    private func stopLocked() {
         quietOutput?.stop()
-        self.quietNow = nil
-        let now = Date()
-        hushedAt = now
-        EngineLog.emit("[Passthrough] quiet bursts \(quietNow.kind.rawValue) gave way after "
-                       + String(format: "%.3f s", now.timeIntervalSince(quietNow.since)), category: .engine)
+        leadIn = nil
+    }
+
+    /// Caller holds `lock`.
+    private func endLocked(_ why: String) {
+        gaveWay = nil
+        guard let leadIn else { return }
+        stopLocked()
+        EngineLog.emit("[Passthrough] lead-in \(leadIn.kind.rawValue) stopped: \(why)", category: .engine)
     }
 
     /// Holds the carrier, or says why the output refused it (and puts back what it had changed). Held
@@ -159,7 +231,7 @@ final class PassthroughCarrier: @unchecked Sendable {
     /// Caller holds `lock`.
     private func putBack(_ session: any CarrierSession) {
         guard let before else { return }
-        hushLocked()
+        endLocked("the carrier is no longer held")
         self.before = nil
         do {
             try session.ask(multichannel: before.multichannel, sampleRate: before.rate, channels: before.channels, activate: false)

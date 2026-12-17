@@ -5,8 +5,8 @@ import AVFAudio
 
 /// The output that plays the quiet bursts: one stretch looped on a player node straight to the
 /// output, at the carrier's rate, so every word reaches HDMI as it is (an `AVAudioEngine` player node
-/// carried bursts intact in the probe, 2026-12-16). The host decides when (`PassthroughCarrier`'s
-/// `quiet(_:)` and `hush()`); this only plays and stops.
+/// carried bursts intact in the probe, 2026-12-16). The carrier decides when (its lead-in,
+/// `startLeadIn(_:)` and `giveWay(to:endingOnly:)`); this only plays and stops.
 protocol QuietOutput: AnyObject {
     /// Starts looping `loop` (the carrier's words), from silence; false when it couldn't start.
     func play(_ loop: Data) -> Bool

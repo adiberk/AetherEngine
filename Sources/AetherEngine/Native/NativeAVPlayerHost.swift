@@ -734,6 +734,8 @@ final class NativeAVPlayerHost {
             }
         }
 
+        // What the passthrough carrier knows this host by: a lead-in never sums with its sound.
+        let soundID = ObjectIdentifier(self)
         // KVO fires on AVPlayerItem's queue; Task round-trips to MainActor.
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             let statusStr: String
@@ -761,6 +763,9 @@ final class NativeAVPlayerHost {
                     self.itemDiagnostics?.request(.failure)
                 }
             } else if item.status == .readyToPlay {
+                // A load's lead-in gives way here, on the item's queue: AVPlayer renders nothing of an
+                // item before it is ready, and the gap to its first sound is logged as it begins.
+                PassthroughCarrier.shared.giveWay(to: "the film's item, ready to play", endingOnly: .load)
                 // HLS: asset.tracks is empty; dump item.tracks for audio codec/layout. Route not warned yet: stereo-idle sinks (Continuous Audio off) read ch=2 until first .playing (issue #24).
                 Task { @MainActor in
                     await Self.dumpPlayerItemTracks(item, sid: sid)
@@ -836,6 +841,7 @@ final class NativeAVPlayerHost {
         }
         timeControlObservation = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
             let status = player.timeControlStatus
+            PassthroughCarrier.shared.rendering(soundID, status == .playing, what: "the film's sound")
             let statusStr: String
             switch status {
             case .paused:                          statusStr = "paused"
@@ -1095,6 +1101,7 @@ final class NativeAVPlayerHost {
 
     func tearDown() {
         unloadCurrentItem()
+        PassthroughCarrier.shared.rendering(ObjectIdentifier(self), false, what: "the film's sound")
     }
 
     /// Retire the outgoing session before the engine subscribes for its successor, without

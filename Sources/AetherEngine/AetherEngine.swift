@@ -926,6 +926,12 @@ public final class AetherEngine: ObservableObject {
     /// nothing was asked. Published with `audioDelivery`.
     @Published public internal(set) var audioPassthroughRefusal: AudioPassthroughRefusal?
 
+    /// A paused passed-through title's lead-in, waiting out `leadInAfterPauseDelay`.
+    private var leadInAfterPause: Task<Void, Never>?
+    /// How long after a passed-through title pauses its lead-in starts: past the moment the host's own
+    /// pause silences the output, so the two never sum. A play before then cancels it.
+    nonisolated static let leadInAfterPauseDelay: Duration = .milliseconds(150)
+
     /// Holds the audio session at the passthrough carrier (two channels, 192 kHz, multichannel content
     /// off) for the host's whole use of `LoadOptions.audioPassthrough`: from before anything plays,
     /// since the output keeps the first rate it plays at, until `releasePassthroughCarrier()`. The
@@ -949,25 +955,17 @@ public final class AetherEngine: ObservableObject {
     /// Whether the passthrough carrier is held.
     nonisolated public static var passthroughCarrierIsHeld: Bool { PassthroughCarrier.shared.isHeld }
 
-    /// Plays quiet bursts on the held carrier (`PassthroughQuiet`) while the host plays nothing, so the
-    /// receiver is decoding before a passed-through track's first burst. The output sums every sound
-    /// the app plays, and a burst summed with anything is noise, so the host calls
-    /// `hushPassthroughCarrier()` before anything else sounds (the engine does before its own loads and
-    /// plays, too). Asking again while they play changes nothing, and starts them again if the system
-    /// stopped them; releasing the carrier stops them.
-    /// - Returns: false when the carrier isn't held or the output wouldn't start them.
-    @discardableResult
-    nonisolated public static func quietPassthroughCarrier(_ quiet: PassthroughQuiet) -> Bool {
-        PassthroughCarrier.shared.quiet(quiet)
+    /// What the held carrier plays around a passed-through title (`PassthroughQuiet`), nil for nothing:
+    /// the lead-in. It starts when a load commits a track to passthrough and gives way just before the
+    /// track's first burst (the native item ready to play, the software clock starting), and plays
+    /// again while such a title is paused, giving way as it plays on; it never plays while anything
+    /// of the engine renders sound, nor around a track that isn't passed through, and stops at a stop,
+    /// at the next load and when the carrier is given back. So a receiver that has to find the bursts
+    /// in the words is already decoding when the track arrives. Set by the host, once (default nil).
+    nonisolated public static var passthroughLeadIn: PassthroughQuiet? {
+        get { PassthroughCarrier.shared.leadInBursts }
+        set { PassthroughCarrier.shared.leadInBursts = newValue }
     }
-
-    /// Stops the carrier's quiet bursts at once, if they play.
-    nonisolated public static func hushPassthroughCarrier() {
-        PassthroughCarrier.shared.hush()
-    }
-
-    /// The quiet bursts the carrier plays now, if any.
-    nonisolated public static var passthroughQuietPlaying: PassthroughQuiet? { PassthroughCarrier.shared.quietPlaying }
 
     /// The classification the pipeline serving this session made about itself, or nil while none is
     /// live. Read through the backend rather than by probing all four hosts, so a host left behind by
@@ -4597,8 +4595,8 @@ public final class AetherEngine: ObservableObject {
             abandonStartupContinuation()
             throw CancellationError()
         }
-        // Whatever this load plays never sums with the carrier's quiet bursts, whoever forgot to stop them.
-        PassthroughCarrier.shared.hush()
+        // The last title's lead-in ends here; this load starts its own if it passes a track through.
+        PassthroughCarrier.shared.endLeadIn("a new load")
         let attempt = LoadAttempt()
         defer { if let gen = attempt.generation { waitingLoadGenerations.remove(gen) } }
         do {
@@ -6438,7 +6436,9 @@ public final class AetherEngine: ObservableObject {
     }
 
     public func play() {
-        PassthroughCarrier.shared.hush()
+        // A paused title's lead-in gives way before the host plays on (a load's waits for its item).
+        leadInAfterPause?.cancel()
+        PassthroughCarrier.shared.giveWay(to: "play", endingOnly: .paused)
         recordTransportDuringRebuild(playing: true)
         if deferPlayForInterruption() { return }
         // AetherEngine#164: a VOD parked at its final frame (scrubbed to the end, or paused there)
@@ -6478,6 +6478,15 @@ public final class AetherEngine: ObservableObject {
         isBuffering = false
         if state == .playing {
             state = .paused
+        }
+        // A passed-through title paused: the receiver hears the lead-in until it plays on.
+        if audioDelivery == .passthrough {
+            leadInAfterPause?.cancel()
+            leadInAfterPause = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: Self.leadInAfterPauseDelay)
+                guard let self, !Task.isCancelled, self.state == .paused, self.audioDelivery == .passthrough else { return }
+                PassthroughCarrier.shared.startLeadIn(.paused)
+            }
         }
         #if os(iOS)
         // Paused while backgrounded with no PiP: the app will idle-suspend, so release the video pipeline
@@ -7477,6 +7486,8 @@ public final class AetherEngine: ObservableObject {
     }
 
     public func stop(resetDisplayCriteria: Bool = true, finalTeardown: Bool? = nil) {
+        leadInAfterPause?.cancel()
+        PassthroughCarrier.shared.endLeadIn("the title stopped")
         cancelPendingAudioSelection()
         releaseHeldPicture(reason: "stop")
         nextLoadRequestsInPlaceItemHandover = false

@@ -57,6 +57,8 @@ extension HLSVideoEngine {
             audioPipelineDescription = "Passthrough (\(sourceCodecLabel))"
             audioDelivery = .passthrough
             audioPassthroughRefusal = nil
+            // The receiver hears the lead-in from here until the item is ready to play.
+            PassthroughCarrier.shared.startLeadIn(.load)
             EngineLog.emit("[HLSVideoEngine] \(sourceCodecLabel) passed through as IEC 61937 bursts on a "
                            + "2-channel \(IEC61937Packer.carrierRate) Hz carrier", category: .session)
             return producer
