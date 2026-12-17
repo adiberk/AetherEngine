@@ -53,8 +53,10 @@ extension AVAudioSession: CarrierSession {
 /// with anything is noise, and never around anything not passed through.
 ///
 /// Every change of what the output carries goes one way (`handOver(to:endingOnly:)`): the lead-in
-/// has played its minimum (`leadInMinimum`, a load's), it ends on the edge of its last whole burst,
-/// what it gave the output has left it, and only then does the track start.
+/// has played its minimum (`leadInMinimum`, a load's), and then by default it plays on while the host
+/// starts and stops at once as the track's sound begins (`rendering(_:_:what:)`), so the receiver never
+/// meets a silent stretch between them; or, the other way (`PassthroughHandOver.drained`), it ends on the
+/// edge of its last whole burst and leaves the output before the track starts.
 final class PassthroughCarrier: @unchecked Sendable {
     #if os(iOS) || os(tvOS)
     static let shared: PassthroughCarrier = {
@@ -95,7 +97,8 @@ final class PassthroughCarrier: @unchecked Sendable {
     /// What the session had before the first hold: what a release puts back.
     private var before: (rate: Double, channels: Int, multichannel: Bool)?
     private let quietOutput: (any QuietOutput)?
-    private var leadInChoice: PassthroughLeadIn?
+    private var leadInChoice: PassthroughQuiet?
+    private var way = PassthroughHandOver.atTrackSound
     private var leadIn: (kind: PassthroughQuiet, cause: LeadInCause, since: Date)?
     /// The passed-through track's format, from its load until it stops: what a pause's lead-in is made for.
     private var leadInFormat: PassthroughFormat?
@@ -139,8 +142,22 @@ final class PassthroughCarrier: @unchecked Sendable {
         case paused
     }
 
-    /// Which lead-in each format gets (`AetherEngine.passthroughLeadIn`), nil for none.
-    var leadInBursts: PassthroughLeadIn? {
+    /// How a lead-in ends as its track starts (`AetherEngine.passthroughHandOver`).
+    var handOverWay: PassthroughHandOver {
+        get { lock.withLock { way } }
+        set { lock.withLock { way = newValue } }
+    }
+
+    /// The gap at the last start, in seconds: when the track's sound began less when the lead-in's
+    /// output stopped, negative where both played at once; nil before any.
+    private(set) var lastGap: TimeInterval? {
+        get { lock.withLock { gap } }
+        set { lock.withLock { gap = newValue } }
+    }
+    private var gap: TimeInterval?
+
+    /// Which lead-in plays before every format (`AetherEngine.passthroughLeadIn`), nil for none.
+    var leadInBursts: PassthroughQuiet? {
         get { lock.withLock { leadInChoice } }
         set {
             lock.lock()
@@ -169,7 +186,7 @@ final class PassthroughCarrier: @unchecked Sendable {
             EngineLog.emit("[Passthrough] no lead-in for a \(cause.rawValue): the sound doesn't leave by HDMI", category: .engine)
             return false
         }
-        let kind = choice.quiet(for: format)
+        let kind = choice
         guard renderers.isEmpty else {
             EngineLog.emit("[Passthrough] no lead-in for a \(cause.rawValue): the engine's sound still renders", category: .engine)
             return false
@@ -205,6 +222,10 @@ final class PassthroughCarrier: @unchecked Sendable {
     /// is stopped). So the track's first burst never meets the lead-in's last at the output, and no
     /// burst is cut. The caller starts the track after this.
     func handOver(to what: String, endingOnly cause: LeadInCause? = nil) async {
+        if handOverWay == .atTrackSound {
+            // It plays on: the track's sound stops it as it begins (`rendering`).
+            return
+        }
         guard let ending = takeLeadIn(cause) else { return }
         let left = await Self.playOut(ending.output, within: playOutLimit)
         handedOver(ending, left: left, to: what)
@@ -291,8 +312,9 @@ final class PassthroughCarrier: @unchecked Sendable {
         endLocked(why)
     }
 
-    /// `renderer` (a native host, a software clock) starts or stops rendering sound. Starting, any
-    /// lead-in gives way at once, and the gap since the lead-in gave way is logged.
+    /// `renderer` (a native host, a software clock) starts or stops rendering sound. Starting, a lead-in
+    /// still playing stops at once, no tail (the default way to end it, `PassthroughHandOver.atTrackSound`),
+    /// and the gap is logged, signed: when the sound began less when the lead-in's output stopped.
     func rendering(_ renderer: ObjectIdentifier, _ on: Bool, what: String) {
         lock.lock()
         defer { lock.unlock() }
@@ -301,14 +323,18 @@ final class PassthroughCarrier: @unchecked Sendable {
             return
         }
         renderers.insert(renderer)
+        let began = now()
         if let leadIn {
             stopLocked()
-            EngineLog.emit("[Passthrough] lead-in \(leadIn.kind.rawValue) stopped as \(what) began: nothing had made it give way",
-                           category: .engine)
+            gap = began.timeIntervalSince(now())
+            EngineLog.emit("[Passthrough] gap " + String(format: "%+.1f ms", gap! * 1000) + " (negative: both at once): "
+                           + "\(what) began, the lead-in \(leadIn.kind.rawValue) stopped at once after "
+                           + String(format: "%.3f s", began.timeIntervalSince(leadIn.since))
+                           + (way == .drained ? " (the drained way was asked: nothing had handed it over)" : ""), category: .engine)
         } else if let gaveWay {
-            EngineLog.emit("[Passthrough] \(what) began "
-                           + String(format: "%.0f ms", now().timeIntervalSince(gaveWay.at) * 1000)
-                           + " after the lead-in gave way to \(gaveWay.to)", category: .engine)
+            gap = began.timeIntervalSince(gaveWay.at)
+            EngineLog.emit("[Passthrough] gap " + String(format: "%+.1f ms", gap! * 1000) + " (negative: both at once): "
+                           + "\(what) began after the lead-in had left the output for \(gaveWay.to)", category: .engine)
         }
         gaveWay = nil
     }

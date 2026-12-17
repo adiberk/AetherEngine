@@ -948,10 +948,10 @@ public final class AetherEngine: ObservableObject {
     }
 
     /// The one start of a passed-through track after its load's lead-in (a load, a rebuild, another
-    /// sound track): held until the lead-in has played its minimum and the item can play, then the
-    /// lead-in plays to the end of its last whole burst and leaves the output, and only then may the
-    /// caller start the host. Nothing waits where no load's lead-in plays. Throws when the load was
-    /// superseded while it waited.
+    /// sound track): held until the lead-in has played its minimum and the item can play, then handed
+    /// over the way `passthroughHandOver` says (by default it plays on, and the track's sound stops it as
+    /// it begins; drained, it leaves the output first), and the caller starts the host. Nothing waits
+    /// where no load's lead-in plays. Throws when the load was superseded while it waited.
     func startAfterLeadIn(gen: UInt64, isReady: @MainActor () -> Bool) async throws {
         let carrier = PassthroughCarrier.shared
         guard carrier.minimumRemaining(.load) != nil else { return }
@@ -993,19 +993,25 @@ public final class AetherEngine: ObservableObject {
     /// Whether the passthrough carrier is held.
     nonisolated public static var passthroughCarrierIsHeld: Bool { PassthroughCarrier.shared.isHeld }
 
-    /// Which lead-in the held carrier plays around a passed-through title (`PassthroughLeadIn`: each
-    /// format its own, pause bursts or encoded silence for all), nil for none; each is made for the
-    /// track's format (a pause burst at its period, a silent frame of its own kind). It starts when a
-    /// load commits a track to passthrough and the load's start waits for it (`passthroughLeadInMinimum`)
-    /// and for the item, and plays again while such a title is paused. Each time it ends the same way:
-    /// on the edge of its last whole burst, and the track starts only once it has left the output. It
-    /// never plays while anything of the engine renders sound, nor around a track that isn't passed
-    /// through, and ends at a stop, at the next load and when the carrier is given back. So a receiver
-    /// that has to find the bursts in the words is already decoding when the track arrives. Set by the
-    /// host, once (default nil).
-    nonisolated public static var passthroughLeadIn: PassthroughLeadIn? {
+    /// Which lead-in the held carrier plays around a passed-through title (`PassthroughQuiet`: pause
+    /// bursts or encoded silence), nil for none; each is made for the track's format (a pause burst at its
+    /// period, a silent frame of its own kind). It starts when a load commits a track to passthrough and
+    /// the load's start waits for it (`passthroughLeadInMinimum`) and for the item, and plays again while
+    /// such a title is paused; it ends as the track starts, the way `passthroughHandOver` says. It never
+    /// plays while anything of the engine renders sound, off HDMI or in the background, nor around a
+    /// track that isn't passed through, and ends at a stop, at the next load and when the carrier is given
+    /// back. So a receiver that has to find the bursts in the words is already decoding when the track
+    /// arrives. Set by the host, once (default nil).
+    nonisolated public static var passthroughLeadIn: PassthroughQuiet? {
         get { PassthroughCarrier.shared.leadInBursts }
         set { PassthroughCarrier.shared.leadInBursts = newValue }
+    }
+
+    /// How the lead-in ends as its track starts (default `.atTrackSound`: it plays on and stops at once as
+    /// the track's sound begins). Set by the host.
+    nonisolated public static var passthroughHandOver: PassthroughHandOver {
+        get { PassthroughCarrier.shared.handOverWay }
+        set { PassthroughCarrier.shared.handOverWay = newValue }
     }
 
     /// How long a load's lead-in plays at least before its passed-through track starts, in seconds from
@@ -6489,8 +6495,8 @@ public final class AetherEngine: ObservableObject {
     }
 
     public func play() {
-        // A paused title's lead-in leaves the output before the host plays on (a load's ends at its
-        // start, `startAfterLeadIn`); a pause before then keeps it paused.
+        // A paused title's lead-in is handed over as the host plays on (a load's at its start,
+        // `startAfterLeadIn`); a pause before then keeps it paused.
         leadInAfterPause?.cancel()
         playAfterLeadIn?.cancel()
         // A load's still playing once the load is done (a paused mount, a rebuild that came back paused)

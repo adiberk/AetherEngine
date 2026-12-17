@@ -1,8 +1,9 @@
 import Foundation
 
-/// What the carrier plays around a passed-through title, from its load until just before the track's
-/// first burst and while it is paused, so a receiver goes into its decoder before the track's bursts
-/// come (`AetherEngine.passthroughLeadIn`).
+/// What the carrier plays around a passed-through title, from its load until the track's own sound
+/// begins and while it is paused, so a receiver goes into its decoder before the track's bursts come
+/// (`AetherEngine.passthroughLeadIn`), each made for the track's format (a pause burst at its period, a
+/// silent frame of its kind).
 ///
 /// A receiver fed the bursts as plain PCM (the carrier says nothing else) has to find them in the
 /// words before it decodes: on the owner's soundbar that took one to two seconds of static at the
@@ -13,32 +14,23 @@ public enum PassthroughQuiet: String, Sendable, Hashable, CaseIterable {
     /// plays a constant and a tone of 48 or 64 kHz, nothing anyone hears.
     case pauseBursts
     /// Silent frames of the track's own kind (DTS before DTS, Dolby Digital Plus before the Dolby
-    /// formats), in the bursts a film's own would ride in: for a receiver that ignores pause bursts or
-    /// has to find a format afresh. One still playing PCM would play these as a buzz (about -17 dBFS
-    /// for DTS's, -24 for Dolby Digital Plus's).
+    /// formats), in the bursts a film's own would ride in: for a receiver that ignores pause bursts. One
+    /// still playing PCM plays these as a buzz (about -17 dBFS for DTS's, -24 for Dolby Digital Plus's):
+    /// the owner's bar did, from the lead-in's start, and then never found the film either (2026-12-17).
+    /// Nobody's default.
     case encodedSilence
 }
 
-/// Which lead-in each format gets (`AetherEngine.passthroughLeadIn`).
-public enum PassthroughLeadIn: String, Sendable, Hashable, CaseIterable {
-    /// Each format its own: pause bursts before Dolby Digital, Dolby Digital Plus and TrueHD (heard
-    /// clean on the owner's bar before both Dolby formats, 2026-12-17), encoded silence before DTS (the
-    /// same bar still played a DTS track's first second as static after pause bursts).
-    case byFormat
-    /// Pause bursts before every format, at that format's pause period.
-    case pauseBursts
-    /// Encoded silence before every format: a silent DTS frame before DTS, a silent Dolby Digital Plus
-    /// frame before the others.
-    case encodedSilence
-
-    /// What plays before a track of `format`.
-    public func quiet(for format: PassthroughFormat) -> PassthroughQuiet {
-        switch self {
-        case .byFormat: format == .dts ? .encodedSilence : .pauseBursts
-        case .pauseBursts: .pauseBursts
-        case .encodedSilence: .encodedSilence
-        }
-    }
+/// How a lead-in ends as its track starts (`AetherEngine.passthroughHandOver`).
+public enum PassthroughHandOver: String, Sendable, Hashable, CaseIterable {
+    /// It plays on while the host starts and stops at once as the track's sound begins (the native
+    /// host playing, the software clock starting): a few milliseconds of both, never a silent stretch.
+    /// Heard on the owner's bar, 2026-12-17: Dolby Digital and Dolby Digital Plus started clean this way,
+    /// and with about 0.2 s of nothing between the two (`drained`), two seconds of static every time.
+    case atTrackSound
+    /// It plays to the end of its last whole burst and leaves the output before the host starts: no two
+    /// sounds at once, a silent stretch of about 0.2 s plus the host's start. Kept to compare by ear.
+    case drained
 }
 
 /// The bytes of the quiet bursts, as the carrier's samples (16-bit little-endian words, two channels).
