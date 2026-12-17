@@ -1,9 +1,31 @@
+// The IEC 61937 packing here follows FFmpeg's libavformat/spdifenc.c (the burst's preamble and byte
+// order, E-AC-3's six-block grouping, DTS type IV, TrueHD's MAT framing), so this file is under the
+// GNU Lesser General Public License, version 2.1 or later, as that file is:
+//
+//   IEC 61937 muxer
+//   Copyright (c) 2009 Bartlomiej Wolowiec
+//   Copyright (c) 2010, 2020 Anssi Hannula
+//   Copyright (c) 2010 Carl Eugen Hoyos
+//
+//   FFmpeg is free software; you can redistribute it and/or modify it under the terms of the GNU
+//   Lesser General Public License as published by the Free Software Foundation; either version 2.1
+//   of the License, or (at your option) any later version.
+//
+//   FFmpeg is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even
+//   the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser
+//   General Public License for more details.
+//
+//   You should have received a copy of the GNU Lesser General Public License along with FFmpeg; if
+//   not, write to the Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA
+//   02110-1301 USA
+
 import Foundation
 
 /// Packs one compressed track into IEC 61937 data bursts for a two-channel 16-bit PCM carrier at
-/// 192 kHz (`PassthroughFormat`). Written from the standard's structure (IEC 61937-1 for the burst,
-/// -3 for E-AC-3, -5 for DTS type IV, -9 for MAT); its output is checked byte for byte against
-/// FFmpeg's `spdif` muxer, which the engine's FFmpeg build does not include.
+/// 192 kHz (`PassthroughFormat`), as FFmpeg's `spdif` muxer packs them (IEC 61937-1 for the burst, -3
+/// for AC-3 and E-AC-3, -5 for DTS type IV, -9 for MAT), which the engine's FFmpeg build does not
+/// include; checked byte for byte against it. Dolby Digital is the one departure: its burst stands in
+/// a period four times the standard's, which FFmpeg's muxer has no option for.
 ///
 /// A burst is the preamble (Pa, Pb, the data type, the payload's length), the payload as 16-bit
 /// words, and zeros up to the burst's repetition period, every word little-endian as the carrier's
@@ -32,13 +54,28 @@ struct IEC61937Packer {
         mat = MATFramer(room: trueHDRoom)
     }
 
-    /// One source packet in, the bursts it completes out (none while a burst is still gathering).
-    mutating func pack(_ packet: UnsafeRawBufferPointer) -> [Data] {
-        guard packet.count > 0 else { return [] }
+    /// What a packet gave: the bursts it completed (none while one is still gathering), and whether
+    /// the packer took it at all. A packet it didn't take (TrueHD before its first major sync, a DTS
+    /// frame with no core it reads) plays no part in the bursts, so its time must not place them.
+    struct Packed {
+        var bursts: [Data]
+        var took: Bool
+    }
+
+    /// One source packet in.
+    mutating func pack(_ packet: UnsafeRawBufferPointer) -> Packed {
+        guard packet.count > 0 else { return Packed(bursts: [], took: false) }
         switch format {
-        case .dolbyDigitalPlus: return packEAC3(packet).map { [$0] } ?? []
-        case .dts: return packDTS(packet).map { [$0] } ?? []
-        case .trueHD: return mat.frames(from: packet).map(Self.matBurst)
+        case .dolbyDigital:
+            return Packed(bursts: packAC3(packet).map { [$0] } ?? [], took: true)
+        case .dolbyDigitalPlus:
+            return Packed(bursts: packEAC3(packet).map { [$0] } ?? [], took: true)
+        case .dts:
+            let burst = packDTS(packet)
+            return Packed(bursts: burst.map { [$0] } ?? [], took: burst != nil)
+        case .trueHD:
+            let bursts = mat.frames(from: packet).map(Self.matBurst)
+            return Packed(bursts: bursts, took: mat.isLaying)
         }
     }
 
@@ -75,6 +112,18 @@ struct IEC61937Packer {
         return out
     }
 
+    // MARK: - AC-3 (data type 1)
+
+    /// Four times the standard's 1,536 frames: an AC-3 frame's 32 ms on the 192 kHz carrier.
+    static let ac3Period = 6144 * bytesPerFrame
+
+    private func packAC3(_ frame: UnsafeRawBufferPointer) -> Data? {
+        // The data type carries the bitstream mode (bsmod, byte 5's low bits); the length is in bits.
+        let mode = frame.count > 5 ? UInt16(frame[5] & 0x07) : 0
+        return Self.burst(dataType: 1 | mode << 8, lengthCode: UInt16(truncatingIfNeeded: ((frame.count + 1) & ~1) << 3),
+                          payload: frame, period: Self.ac3Period)
+    }
+
     // MARK: - E-AC-3 (data type 21)
 
     private static let eac3Period = 6144 * bytesPerFrame
@@ -107,7 +156,9 @@ struct IEC61937Packer {
     static let dtsCoreOnlySeconds = 60
 
     private mutating func packDTS(_ frame: UnsafeRawBufferPointer) -> Data? {
-        // A big-endian core frame first: the sync word, then NBLKS, FSIZE and SFREQ.
+        // A big-endian core frame first: the sync word, then NBLKS, FSIZE and SFREQ. Anything else (no
+        // core, a 14-bit or little-endian one) isn't packed; `PassthroughFormat.packs` keeps DTS
+        // Express from ever being sent.
         guard frame.count > 9, frame[0] == 0x7F, frame[1] == 0xFE, frame[2] == 0x80, frame[3] == 0x01 else { return nil }
         let blocks = ((Int(frame[4]) << 8 | Int(frame[5])) >> 2 & 0x7F) + 1
         let coreSize = ((Int(frame[5]) << 16 | Int(frame[6]) << 8 | Int(frame[7])) >> 4 & 0x3FFF) + 1

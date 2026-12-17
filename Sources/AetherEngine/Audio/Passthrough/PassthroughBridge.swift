@@ -25,7 +25,7 @@ final class PassthroughBridge: AudioTranscodingBridge, @unchecked Sendable {
     private let lock = NSLock()
     private var stats = AudioBridge.FeedStats()
     private(set) var outputBytesLifetime: Int64 = 0
-    private static let noPTS: Int64 = -0x7FFFFFFFFFFFFFFF - 1
+    private static let noPTS = Int64.min
 
     init?(format: PassthroughFormat, srcTimeBase: AVRational) {
         guard let cp = Self.makeCodecpar() else { return nil }
@@ -66,12 +66,13 @@ final class PassthroughBridge: AudioTranscodingBridge, @unchecked Sendable {
         stats.packetsFed += 1
         stats.packetsFedSinceLastEnqueue += 1
         guard let data = packet.pointee.data, packet.pointee.size > 0 else { return [] }
+        let packed = packer.pack(UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)))
+        guard packed.took else { return [] }
         let ts = packet.pointee.pts != Self.noPTS ? packet.pointee.pts : packet.pointee.dts
         clock.fed(at: ts != Self.noPTS ? av_rescale_q(ts, srcTimeBase, encoderTimeBase) : nil)
-        let bursts = packer.pack(UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)))
         stats.framesDecoded += 1
         var results: [UnsafeMutablePointer<AVPacket>] = []
-        for burst in bursts {
+        for burst in packed.bursts {
             let frames = burst.count / IEC61937Packer.bytesPerFrame
             guard let placed = clock.place(frames: frames) else { continue }
             if placed.moved {

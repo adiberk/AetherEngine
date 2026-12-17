@@ -1,29 +1,37 @@
 import XCTest
+import CryptoKit
 import AetherLibavcodec
 @testable import AetherEngine
 
-/// The passthrough packer against FFmpeg's `spdif` muxer, byte for byte, on the clips
-/// `Scripts/make-passthrough-fixtures.sh` makes (skipped when they are absent), and the rules the
-/// player leans on: TrueHD four times tighter on the carrier, DTS's core-only fallback, E-AC-3's
-/// grouping, the carrier's verdict, the clock, and which formats go out.
+/// The passthrough packer against FFmpeg's `spdif` muxer, byte for byte, on the clips committed in
+/// `PassthroughClips/` (made by `Scripts/make-passthrough-fixtures.sh`, which keeps FFmpeg's output as
+/// its SHA-256 and size), and the rules the player leans on: TrueHD four times tighter on the carrier,
+/// Dolby Digital at four times its period, DTS's core-only fallback, E-AC-3's grouping, what may be
+/// sent, the clock fed only by what was packed, and the carrier held until the host gives it back.
 final class IEC61937PackerTests: XCTestCase {
 
-    private static func fixture(_ name: String) -> URL {
-        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Fixtures").appendingPathComponent(name)
+    private static let clips = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("PassthroughClips")
+
+    /// A committed clip and FFmpeg's packing of it, as its SHA-256 and size. Missing is a failure.
+    private func clip(_ name: String, file: StaticString = #filePath, line: UInt = #line) throws -> (source: URL, sha256: String, size: Int) {
+        let source = Self.clips.appendingPathComponent("\(name).mka")
+        let sums = try String(contentsOf: Self.clips.appendingPathComponent("spdif.sha256"), encoding: .utf8)
+        let entry = try XCTUnwrap(sums.split(separator: "\n").map { $0.split(separator: " ") }.first { $0.count == 3 && $0[2] == name },
+                                  "\(name) is missing from spdif.sha256", file: file, line: line)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "\(name).mka is missing", file: file, line: line)
+        return (source, String(entry[0]), try XCTUnwrap(Int(entry[1])))
     }
 
-    /// Every audio packet of `url`, packed, as one byte run.
-    private static func packed(_ url: URL, as format: PassthroughFormat, room: Int = MATFramer.roomOnTheCarrier) throws -> Data {
+    /// Every audio packet of `url`.
+    private static func packets(_ url: URL) throws -> [Data] {
         let demuxer = Demuxer()
         try demuxer.open(url: url)
         defer { demuxer.close() }
         let audio = demuxer.firstAudioStreamIndexByType
-        var packer = IEC61937Packer(format: format, trueHDRoom: room)
-        var out = Data()
+        var out: [Data] = []
         while let packet = try demuxer.readPacket() {
             if packet.pointee.stream_index == audio, let data = packet.pointee.data {
-                for burst in packer.pack(UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size))) { out.append(burst) }
+                out.append(Data(bytes: data, count: Int(packet.pointee.size)))
             }
             var p: UnsafeMutablePointer<AVPacket>? = packet
             trackedPacketFree(&p)
@@ -31,41 +39,63 @@ final class IEC61937PackerTests: XCTestCase {
         return out
     }
 
-    private func assertMatchesFFmpeg(_ ours: Data, _ reference: Data, file: StaticString = #filePath, line: UInt = #line) {
-        guard ours != reference else { return }
-        let first = zip(ours, reference).enumerated().first { $0.element.0 != $0.element.1 }?.offset ?? min(ours.count, reference.count)
-        let near = { (d: Data) in d.subdata(in: max(0, first - 8)..<min(d.count, first + 24)).map { String(format: "%02x", $0) }.joined() }
-        XCTFail("\(ours.count) bytes against FFmpeg's \(reference.count); first difference at byte \(first): ours \(near(ours)), FFmpeg's \(near(reference))", file: file, line: line)
+    private static func pack(_ packets: [Data], as format: PassthroughFormat, room: Int = MATFramer.roomOnTheCarrier) -> [Data] {
+        var packer = IEC61937Packer(format: format, trueHDRoom: room)
+        return packets.flatMap { packet in packet.withUnsafeBytes { packer.pack($0).bursts } }
     }
 
-    private func clip(_ name: String) throws -> (source: URL, reference: Data) {
-        let source = Self.fixture("\(name).mka")
-        guard FileManager.default.fileExists(atPath: source.path),
-              let reference = try? Data(contentsOf: Self.fixture("\(name).spdif")) else {
-            throw XCTSkip("run Scripts/make-passthrough-fixtures.sh first")
-        }
-        return (source, reference)
+    private func assertIsFFmpegs(_ ours: Data, _ clip: (source: URL, sha256: String, size: Int), file: StaticString = #filePath, line: UInt = #line) {
+        let digest = SHA256.hash(data: ours).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(ours.count, clip.size, "bytes against FFmpeg's", file: file, line: line)
+        XCTAssertEqual(digest, clip.sha256, "not FFmpeg's bytes: run Scripts/make-passthrough-fixtures.sh's ffmpeg line by hand to see where they part", file: file, line: line)
     }
 
     // MARK: - Against FFmpeg
 
+    func testDolbyDigitalIsFFmpegsBurstInFourTimesItsPeriod() throws {
+        let clip = try clip("passthrough-ac3")
+        let bursts = Self.pack(try Self.packets(clip.source), as: .dolbyDigital)
+        XCTAssertFalse(bursts.isEmpty)
+        let standard = IEC61937Packer.ac3Period / 4
+        var asFFmpegPacks = Data()
+        for (k, burst) in bursts.enumerated() {
+            XCTAssertEqual(burst.count, IEC61937Packer.ac3Period, "burst \(k): an AC-3 frame's 32 ms at 192 kHz")
+            XCTAssertTrue(burst[standard...].allSatisfy { $0 == 0 }, "burst \(k): zeros after the standard period")
+            asFFmpegPacks.append(burst.prefix(standard))
+        }
+        assertIsFFmpegs(asFFmpegPacks, clip)
+    }
+
     func testDolbyDigitalPlusIsPackedAsFFmpegPacksIt() throws {
         let clip = try clip("passthrough-eac3")
-        assertMatchesFFmpeg(try Self.packed(clip.source, as: .dolbyDigitalPlus), clip.reference)
+        assertIsFFmpegs(Self.pack(try Self.packets(clip.source), as: .dolbyDigitalPlus).reduce(Data(), +), clip)
     }
 
     func testDTSIsPackedAsFFmpegsTypeIVAt192kHz() throws {
         let clip = try clip("passthrough-dts")
-        assertMatchesFFmpeg(try Self.packed(clip.source, as: .dts), clip.reference)
+        assertIsFFmpegs(Self.pack(try Self.packets(clip.source), as: .dts).reduce(Data(), +), clip)
+    }
+
+    func testDTSHDGoesWholeInEachBurstAsFFmpegSendsIt() throws {
+        let clip = try clip("passthrough-dtshd")
+        let packets = try Self.packets(clip.source)
+        XCTAssertTrue(packets.allSatisfy { $0.count > 2048 && $0.range(of: Data([0x64, 0x58, 0x20, 0x25])) != nil },
+                      "each packet carries its extension substream")
+        let bursts = Self.pack(packets, as: .dts)
+        // The inner length (after the ten-byte start code), word-swapped: the whole HD frame.
+        XCTAssertEqual(Int(bursts[0][19]) << 8 | Int(bursts[0][18]), packets[0].count)
+        assertIsFFmpegs(bursts.reduce(Data(), +), clip)
     }
 
     func testTrueHDAtTheStandardRoomIsPackedAsFFmpegPacksIt() throws {
         let clip = try clip("passthrough-truehd")
-        assertMatchesFFmpeg(try Self.packed(clip.source, as: .trueHD, room: MATFramer.standardRoom), clip.reference)
+        assertIsFFmpegs(Self.pack(try Self.packets(clip.source), as: .trueHD, room: MATFramer.standardRoom).reduce(Data(), +), clip)
     }
 
     /// Real films' tracks (never committed): every `.mka` in `AETHER_PASSTHROUGH_FILMS`, against
-    /// Homebrew's FFmpeg run on the same file. TrueHD only at the standard room, which FFmpeg knows.
+    /// Homebrew's FFmpeg run on the same file. TrueHD only at the standard room, which FFmpeg knows;
+    /// Dolby Digital by each burst's first quarter, its period being ours alone. The committed clips
+    /// are what always runs.
     func testFilmsArePackedAsFFmpegPacksThem() throws {
         guard let folder = ProcessInfo.processInfo.environment["AETHER_PASSTHROUGH_FILMS"] else {
             throw XCTSkip("set AETHER_PASSTHROUGH_FILMS to a folder of .mka clips")
@@ -88,8 +118,9 @@ final class IEC61937PackerTests: XCTestCase {
             try run.run()
             run.waitUntilExit()
             XCTAssertEqual(run.terminationStatus, 0, name)
-            let ours = try Self.packed(source, as: format, room: MATFramer.standardRoom)
-            assertMatchesFFmpeg(ours, try Data(contentsOf: reference))
+            let bursts = Self.pack(try Self.packets(source), as: format, room: MATFramer.standardRoom)
+            let ours = format == .dolbyDigital ? bursts.map { $0.prefix(IEC61937Packer.ac3Period / 4) }.reduce(Data(), +) : bursts.reduce(Data(), +)
+            XCTAssertEqual(ours, try Data(contentsOf: reference), name)
             try? FileManager.default.removeItem(at: reference)
             compared += 1
         }
@@ -98,20 +129,92 @@ final class IEC61937PackerTests: XCTestCase {
 
     // MARK: - TrueHD on the carrier
 
-    func testTrueHDOnTheCarrierHoldsFourTimesTheUnitsAFrame() throws {
-        let clip = try clip("passthrough-truehd")
-        let tight = try Self.packed(clip.source, as: .trueHD)
-        // One second at 1/1200 s a unit: 1200 units, 96 to a frame on the carrier against 24.
-        XCTAssertEqual(tight.count % MATFramer.burstBytes, 0)
-        let frames = tight.count / MATFramer.burstBytes
-        XCTAssertTrue((12...13).contains(frames), "\(frames) frames for a second")
-        XCTAssertTrue((48...51).contains(clip.reference.count / MATFramer.burstBytes), "FFmpeg's standard frames: four times as many")
-        for k in 0..<frames {
-            let burst = tight.subdata(in: (k * MATFramer.burstBytes)..<((k + 1) * MATFramer.burstBytes))
-            XCTAssertEqual(Array(burst.prefix(8)), [0x72, 0xF8, 0x1F, 0x4E, 0x16, 0x00, 0xF0, 0xEF], "burst \(k)'s preamble")
-            // MAT's start code at the frame's head, word-swapped as the carrier carries it.
-            XCTAssertEqual(Array(burst[8..<12]), [0x9E, 0x07, 0x03, 0x00], "burst \(k)'s start code")
+    /// A burst's payload with its words put back in the source's byte order.
+    private static func matFrame(_ burst: Data) -> [UInt8] {
+        var frame = [UInt8](repeating: 0, count: MATFramer.frameBytes)
+        for i in stride(from: 0, to: MATFramer.frameBytes, by: 2) {
+            frame[i] = burst[8 + i + 1]
+            frame[i + 1] = burst[8 + i]
         }
+        return frame
+    }
+
+    /// The access units of TrueHD packets, each by its own length field.
+    private static func units(_ packets: [Data]) -> [Data] {
+        packets.flatMap { packet -> [Data] in
+            var at = packet.startIndex
+            var out: [Data] = []
+            while at + 4 <= packet.endIndex {
+                let size = ((Int(packet[at]) << 8 | Int(packet[at + 1])) & 0x0FFF) * 2
+                out.append(packet[at..<(at + size)])
+                at += size
+            }
+            return out
+        }
+    }
+
+    func testTrueHDOnTheCarrierHoldsFourTimesTheUnitsInOrderWithTheCodesInPlace() throws {
+        let clip = try clip("passthrough-truehd")
+        let packets = try Self.packets(clip.source)
+        let tight = Self.pack(packets, as: .trueHD)
+        // Half a second at 1/1200 s a unit: 600 units, 96 to a frame on the carrier against FFmpeg's 24.
+        XCTAssertTrue((6...7).contains(tight.count), "\(tight.count) frames for half a second")
+        XCTAssertTrue((24...26).contains(clip.size / MATFramer.burstBytes), "FFmpeg's standard frames: four times as many")
+        let start: [UInt8] = [0x07, 0x9E, 0x00, 0x03]
+        let middle: [UInt8] = [0xC3, 0xC1, 0x42, 0x49]
+        let end: [UInt8] = [0xC3, 0xC2, 0xC0, 0xC4]
+        var stream: [UInt8] = []
+        for (k, burst) in tight.enumerated() {
+            XCTAssertEqual(burst.count, MATFramer.burstBytes)
+            XCTAssertEqual(Array(burst.prefix(8)), [0x72, 0xF8, 0x1F, 0x4E, 0x16, 0x00, 0xF0, 0xEF], "burst \(k)'s preamble")
+            let frame = Self.matFrame(burst)
+            XCTAssertEqual(Array(frame[0..<4]), start, "frame \(k)'s start code at 0")
+            XCTAssertEqual(Array(frame[30_708..<30_712]), middle, "frame \(k)'s middle code at 30,708")
+            XCTAssertEqual(Array(frame[61_408..<61_412]), end, "frame \(k)'s end code at 61,408")
+            stream += frame[20..<30_708] + frame[30_720..<61_408]
+        }
+        // Every unit of the source, in order, with nothing but padding between, until the last frame
+        // closed (the units after it are still gathering).
+        var cursor = 0
+        var found = 0
+        for unit in Self.units(packets) {
+            guard let at = stream[cursor...].firstRange(of: Array(unit))?.lowerBound else { break }
+            XCTAssertTrue(stream[cursor..<at].allSatisfy { $0 == 0 }, "unit \(found): only padding before it")
+            cursor = at + unit.count
+            found += 1
+        }
+        XCTAssertGreaterThan(found, 96 * (tight.count - 1), "the units of every closed frame, in order")
+    }
+
+    func testAJumpInTrueHDsTimingIsLaidOnWithoutPadding() throws {
+        let clip = try clip("passthrough-truehd")
+        let units = Self.units(try Self.packets(clip.source))
+        // From unit 300 on, the units say they play 3,000 samples later (a damaged stretch skipped):
+        // at the standard room that would be 192,000 bytes of padding, three frames of silence.
+        let jumped = units.enumerated().map { k, unit -> Data in
+            guard k >= 300 else { return unit }
+            var unit = unit
+            let timing = (Int(unit[unit.startIndex + 2]) << 8 | Int(unit[unit.startIndex + 3]) + 3000) & 0xFFFF
+            unit[unit.startIndex + 2] = UInt8(timing >> 8)
+            unit[unit.startIndex + 3] = UInt8(timing & 0xFF)
+            return unit
+        }
+        let steady = Self.pack(units, as: .trueHD, room: MATFramer.standardRoom).count
+        let after = Self.pack(jumped, as: .trueHD, room: MATFramer.standardRoom).count
+        XCTAssertLessThanOrEqual(abs(after - steady), 1, "no frames of padding for the jump (\(after) against \(steady))")
+    }
+
+    func testTrueHDBeforeItsFirstMajorSyncIsNotTakenSoItsTimeNeverPlacesABurst() throws {
+        let clip = try clip("passthrough-truehd")
+        let units = Self.units(try Self.packets(clip.source))
+        let firstSync = try XCTUnwrap(units.firstIndex { $0.count > 6 && $0[$0.startIndex + 4] == 0xF8 && $0[$0.startIndex + 5] == 0x72 })
+        let nextSync = try XCTUnwrap(units[(firstSync + 1)...].firstIndex { $0.count > 6 && $0[$0.startIndex + 4] == 0xF8 && $0[$0.startIndex + 5] == 0x72 })
+        // A seek lands between two major syncs: the packer starts afresh, as `startSegment` does.
+        var packer = IEC61937Packer(format: .trueHD)
+        for unit in units[(firstSync + 1)..<nextSync] {
+            XCTAssertFalse(unit.withUnsafeBytes { packer.pack($0) }.took, "a unit before the major sync is dropped")
+        }
+        XCTAssertTrue(units[nextSync].withUnsafeBytes { packer.pack($0) }.took)
     }
 
     // MARK: - Rules no fixture shows
@@ -133,18 +236,28 @@ final class IEC61937PackerTests: XCTestCase {
     func testAnOverflowingDTSFrameSendsItsCoreForAMinute() {
         var packer = IEC61937Packer(format: .dts)
         let big = Self.dtsFrame(coreSize: 1006, total: 9000)   // past the 8,192-byte burst
-        let bursts = big.withUnsafeBytes { packer.pack($0) }
+        let bursts = big.withUnsafeBytes { packer.pack($0) }.bursts
         XCTAssertEqual(bursts.count, 1)
         XCTAssertEqual(bursts[0].count, 8192)
         // The inner length (after the ten-byte start code), word-swapped: the core's 1,006 bytes.
         XCTAssertEqual(Int(bursts[0][19]) << 8 | Int(bursts[0][18]), 1006)
         // A frame that would fit is still cut to its core while the minute runs.
         let fits = Self.dtsFrame(coreSize: 1006, total: 4000)
-        let next = fits.withUnsafeBytes { packer.pack($0) }
+        let next = fits.withUnsafeBytes { packer.pack($0) }.bursts
         XCTAssertEqual(Int(next[0][19]) << 8 | Int(next[0][18]), 1006)
         packer.reset()
-        let after = fits.withUnsafeBytes { packer.pack($0) }
+        let after = fits.withUnsafeBytes { packer.pack($0) }.bursts
         XCTAssertEqual(Int(after[0][19]) << 8 | Int(after[0][18]), 4000)
+    }
+
+    func testADTSFrameWithNoCoreItReadsIsNotTaken() {
+        var packer = IEC61937Packer(format: .dts)
+        // A DTS Express (substream only) frame, and a 14-bit core.
+        for frame: [UInt8] in [[0x64, 0x58, 0x20, 0x25] + [UInt8](repeating: 0, count: 60), [0x1F, 0xFF, 0xE8, 0x00] + [UInt8](repeating: 0, count: 60)] {
+            let packed = frame.withUnsafeBytes { packer.pack($0) }
+            XCTAssertFalse(packed.took)
+            XCTAssertTrue(packed.bursts.isEmpty)
+        }
     }
 
     func testAnEAC3FrameOfOneBlockWaitsForFiveMore() {
@@ -154,9 +267,11 @@ final class IEC61937PackerTests: XCTestCase {
         frame[4] = 0x00              // fscod 0, numblkscod 0: one block
         frame[5] = 16 << 3           // bsid 16
         for k in 1...5 {
-            XCTAssertTrue(frame.withUnsafeBytes { packer.pack($0) }.isEmpty, "frame \(k) waits")
+            let packed = frame.withUnsafeBytes { packer.pack($0) }
+            XCTAssertTrue(packed.bursts.isEmpty, "frame \(k) waits")
+            XCTAssertTrue(packed.took, "frame \(k) is held, so its time counts")
         }
-        let burst = frame.withUnsafeBytes { packer.pack($0) }
+        let burst = frame.withUnsafeBytes { packer.pack($0) }.bursts
         XCTAssertEqual(burst.count, 1)
         XCTAssertEqual(burst[0].count, 6144 * 4)
         XCTAssertEqual(Int(burst[0][7]) << 8 | Int(burst[0][6]), 6 * 64, "the payload length in bytes")
@@ -169,13 +284,90 @@ final class IEC61937PackerTests: XCTestCase {
         XCTAssertEqual(burst.count, 32)
     }
 
-    // MARK: - The carrier, the clock and the formats
+    // MARK: - What is sent
+
+    func testOnlyConfirmedFormatsGoOutEachAtARateThatPacks() {
+        let choice = AudioPassthrough(formats: [.dolbyDigital, .dts, .trueHD])
+        XCTAssertEqual(choice.choice(codecID: AV_CODEC_ID_AC3, sampleRate: 48_000, profile: 0), .sends(.dolbyDigital))
+        XCTAssertEqual(choice.choice(codecID: AV_CODEC_ID_DTS, sampleRate: 48_000, profile: AV_PROFILE_DTS_HD_MA), .sends(.dts))
+        XCTAssertEqual(choice.choice(codecID: AV_CODEC_ID_DTS, sampleRate: 96_000, profile: AV_PROFILE_DTS_HD_MA), .sends(.dts))
+        XCTAssertEqual(choice.choice(codecID: AV_CODEC_ID_TRUEHD, sampleRate: 48_000, profile: 0), .sends(.trueHD))
+        XCTAssertEqual(choice.choice(codecID: AV_CODEC_ID_EAC3, sampleRate: 48_000, profile: 0), .decodes(.notConfirmed(.dolbyDigitalPlus)))
+        XCTAssertEqual(choice.choice(codecID: AV_CODEC_ID_AAC, sampleRate: 48_000, profile: 0), .notAFormat)
+        // No whole period on the carrier, or no core to pack: decoded, never silent.
+        XCTAssertEqual(choice.choice(codecID: AV_CODEC_ID_AC3, sampleRate: 44_100, profile: 0), .decodes(.notThisStream(.dolbyDigital)))
+        XCTAssertEqual(AudioPassthrough(formats: [.dolbyDigitalPlus]).choice(codecID: AV_CODEC_ID_EAC3, sampleRate: 32_000, profile: 0),
+                       .decodes(.notThisStream(.dolbyDigitalPlus)))
+        XCTAssertEqual(choice.choice(codecID: AV_CODEC_ID_DTS, sampleRate: 48_000, profile: AV_PROFILE_DTS_EXPRESS), .decodes(.notThisStream(.dts)))
+        XCTAssertEqual(choice.choice(codecID: AV_CODEC_ID_DTS, sampleRate: 44_100, profile: AV_PROFILE_DTS), .decodes(.notThisStream(.dts)))
+    }
+
+    // MARK: - The carrier and the clock
 
     func testTheCarrierIsRefusedWhenEverythingGoesOutAsDolbyMAT() {
         XCTAssertEqual(PassthroughCarrier.verdict(grantedRate: 192_000, outputChannels: 2, ioBufferDuration: 0.0053), .held)
         XCTAssertEqual(PassthroughCarrier.verdict(grantedRate: 48_000, outputChannels: 32, ioBufferDuration: 0.0200), .refused(.outputWrapsInDolbyMAT))
         XCTAssertEqual(PassthroughCarrier.verdict(grantedRate: 96_000, outputChannels: 2, ioBufferDuration: 0.0107),
                        .refused(.outputRefused(sampleRate: 96_000, channels: 2)))
+    }
+
+    /// An audio session that grants what it's asked, or stays as Continuous Audio Connection keeps it.
+    private final class FakeSession: CarrierSession {
+        var preferredSampleRate = 48_000.0
+        var preferredOutputNumberOfChannels = 6
+        var supportsMultichannelContent = true
+        var sampleRate = 48_000.0
+        var outputNumberOfChannels = 6
+        var maximumOutputNumberOfChannels = 8
+        var ioBufferDuration = 0.0213
+        var wrapsInMAT = false
+        var asks = 0
+
+        func ask(multichannel: Bool, sampleRate: Double, channels: Int?, activate: Bool) throws {
+            asks += 1
+            supportsMultichannelContent = multichannel
+            preferredSampleRate = sampleRate
+            if let channels { preferredOutputNumberOfChannels = channels }
+            if wrapsInMAT {
+                (self.sampleRate, outputNumberOfChannels, ioBufferDuration) = (48_000, 32, 0.0200)
+            } else {
+                self.sampleRate = sampleRate
+                outputNumberOfChannels = min(channels ?? outputNumberOfChannels, maximumOutputNumberOfChannels)
+            }
+        }
+    }
+
+    func testTheCarrierIsHeldUntilItIsGivenBackAndAskingAgainChangesNothing() {
+        let session = FakeSession()
+        let carrier = PassthroughCarrier(session: session)
+        XCTAssertEqual(carrier.hold(), .held)
+        XCTAssertTrue(carrier.isHeld)
+        XCTAssertEqual(session.sampleRate, 192_000)
+        XCTAssertEqual(session.outputNumberOfChannels, 2)
+        XCTAssertFalse(session.supportsMultichannelContent)
+        // A second title, a seek or a restart asks again: the same rate, still held.
+        XCTAssertEqual(carrier.hold(), .held)
+        XCTAssertEqual(session.sampleRate, 192_000)
+        XCTAssertTrue(carrier.isHeld)
+        carrier.release()
+        XCTAssertFalse(carrier.isHeld)
+        XCTAssertEqual(session.preferredSampleRate, 48_000, "the rate from before the first hold")
+        XCTAssertEqual(session.preferredOutputNumberOfChannels, 6)
+        XCTAssertTrue(session.supportsMultichannelContent)
+        let asks = session.asks
+        carrier.release()
+        XCTAssertEqual(session.asks, asks, "nothing to give back twice")
+    }
+
+    func testARefusedCarrierLeavesNothingChanged() {
+        let session = FakeSession()
+        session.wrapsInMAT = true
+        let carrier = PassthroughCarrier(session: session)
+        XCTAssertEqual(carrier.hold(), .refused(.outputWrapsInDolbyMAT))
+        XCTAssertFalse(carrier.isHeld)
+        XCTAssertEqual(session.preferredSampleRate, 48_000)
+        XCTAssertTrue(session.supportsMultichannelContent)
+        XCTAssertEqual(PassthroughCarrier(session: nil).hold(), .refused(.noAudioSession))
     }
 
     func testBurstsAreLaidEndToEndFromTheFirstPacketAndFollowAJump() {
@@ -190,13 +382,5 @@ final class IEC61937PackerTests: XCTestCase {
         let moved = clock.place(frames: 2048)
         XCTAssertEqual(moved?.moved, true)
         XCTAssertEqual(moved?.start, 580_000 - 2048)
-    }
-
-    func testOnlyConfirmedFormatsGoOutAndDolbyDigitalNever() {
-        let choice = AudioPassthrough(formats: [.dts, .trueHD])
-        XCTAssertEqual(choice.sends(codecID: AV_CODEC_ID_DTS), .dts)
-        XCTAssertEqual(choice.sends(codecID: AV_CODEC_ID_TRUEHD), .trueHD)
-        XCTAssertNil(choice.sends(codecID: AV_CODEC_ID_EAC3))
-        XCTAssertNil(AudioPassthrough(formats: Set(PassthroughFormat.allCases)).sends(codecID: AV_CODEC_ID_AC3))
     }
 }

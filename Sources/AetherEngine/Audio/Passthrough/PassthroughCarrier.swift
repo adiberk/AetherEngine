@@ -3,16 +3,47 @@ import Foundation
 import AVFAudio
 #endif
 
+/// The session the carrier writes: the shared `AVAudioSession` on a device, a fake in the tests.
+protocol CarrierSession: AnyObject {
+    var preferredSampleRate: Double { get }
+    var preferredOutputNumberOfChannels: Int { get }
+    var supportsMultichannelContent: Bool { get }
+    var sampleRate: Double { get }
+    var outputNumberOfChannels: Int { get }
+    var maximumOutputNumberOfChannels: Int { get }
+    var ioBufferDuration: TimeInterval { get }
+    /// Multichannel content off, the rate, the session active, the channels: in that order.
+    func ask(multichannel: Bool, sampleRate: Double, channels: Int?, activate: Bool) throws
+}
+
+#if os(iOS) || os(tvOS)
+extension AVAudioSession: CarrierSession {
+    func ask(multichannel: Bool, sampleRate: Double, channels: Int?, activate: Bool) throws {
+        try setSupportsMultichannelContent(multichannel)
+        try setPreferredSampleRate(sampleRate)
+        if activate { try setActive(true) }
+        if let channels, channels > 0 { try setPreferredOutputNumberOfChannels(channels) }
+    }
+}
+#endif
+
 /// The output the bursts ride on: the audio session at two channels, 192 kHz, multichannel content
 /// off, so nothing between the engine and HDMI mixes, resamples or wraps the words. One per process,
 /// since the session is.
 ///
-/// A title whose track goes out as bursts holds it; the next title whose track does not gives it back
-/// (the rate, channels and multichannel setting there were before). A track change within a title
-/// keeps what the title began with, so the output never changes rate under a receiver that has locked
-/// on to the bursts.
+/// The output keeps the first rate it plays at for as long as the link runs, so the carrier is held
+/// for the host's whole use of passthrough (`AetherEngine.holdPassthroughCarrier()`), from before the
+/// first sound, and given back only when the host stops using it (`releasePassthroughCarrier()`):
+/// never between titles, seeks, track changes or engine restarts. A load that passes a track through
+/// asks again (the same values, no change of rate) for its verdict. While it is held every other
+/// track plays as stereo at 192 kHz, and nothing in the engine writes the session's rate, channels or
+/// multichannel setting, nor lets the session go at a teardown.
 final class PassthroughCarrier: @unchecked Sendable {
-    static let shared = PassthroughCarrier()
+    #if os(iOS) || os(tvOS)
+    static let shared = PassthroughCarrier(session: AVAudioSession.sharedInstance())
+    #else
+    static let shared = PassthroughCarrier(session: nil)
+    #endif
     static let sampleRate = Double(IEC61937Packer.carrierRate)
 
     enum Verdict: Equatable, Sendable {
@@ -31,67 +62,60 @@ final class PassthroughCarrier: @unchecked Sendable {
         return .refused(.outputRefused(sampleRate: Int(grantedRate), channels: outputChannels))
     }
 
+    private let session: (any CarrierSession)?
     private let lock = NSLock()
     /// What the session had before the first hold: what a release puts back.
     private var before: (rate: Double, channels: Int, multichannel: Bool)?
 
+    init(session: (any CarrierSession)?) {
+        self.session = session
+    }
+
     var isHeld: Bool { lock.withLock { before != nil } }
 
-    /// Holds the carrier, or says why the output refused it (and puts back what it had changed).
+    /// Holds the carrier, or says why the output refused it (and puts back what it had changed). Held
+    /// already, it asks for the same values again, which changes nothing the output plays at.
     func hold() -> Verdict {
-        #if os(iOS) || os(tvOS)
         lock.lock()
         defer { lock.unlock() }
-        let session = AVAudioSession.sharedInstance()
+        guard let session else { return .refused(.noAudioSession) }
         let wasHeld = before != nil
         if !wasHeld {
             before = (session.preferredSampleRate, session.preferredOutputNumberOfChannels, session.supportsMultichannelContent)
         }
         do {
-            try session.setSupportsMultichannelContent(false)
-            try session.setPreferredSampleRate(Self.sampleRate)
-            try session.setActive(true)
-            try session.setPreferredOutputNumberOfChannels(2)
+            try session.ask(multichannel: false, sampleRate: Self.sampleRate, channels: 2, activate: true)
         } catch {
             EngineLog.emit("[Passthrough] the session refused the carrier: \(error)", category: .engine)
         }
         let verdict = Self.verdict(grantedRate: session.sampleRate, outputChannels: session.outputNumberOfChannels,
                                    ioBufferDuration: session.ioBufferDuration)
-        EngineLog.emit("[Passthrough] carrier \(wasHeld ? "kept" : "asked"): rate=\(Int(session.sampleRate)) "
+        EngineLog.emit("[Passthrough] carrier \(wasHeld ? "asked again" : "asked"): rate=\(Int(session.sampleRate)) "
                        + "channels=\(session.outputNumberOfChannels) of \(session.maximumOutputNumberOfChannels) "
                        + "io=\(String(format: "%.4f", session.ioBufferDuration)) -> \(verdict)", category: .engine)
         if case .refused = verdict { putBack(session) }
         return verdict
-        #else
-        return .refused(.noAudioSession)
-        #endif
     }
 
-    /// Gives the carrier back, if it is held.
+    /// Gives the carrier back, if it is held: the rate, channels and multichannel setting from before.
     func release() {
-        #if os(iOS) || os(tvOS)
         lock.lock()
         defer { lock.unlock() }
-        guard before != nil else { return }
-        putBack(AVAudioSession.sharedInstance())
+        guard let session, before != nil else { return }
+        putBack(session)
         EngineLog.emit("[Passthrough] carrier given back", category: .engine)
-        #endif
     }
 
-    #if os(iOS) || os(tvOS)
     /// Caller holds `lock`.
-    private func putBack(_ session: AVAudioSession) {
+    private func putBack(_ session: any CarrierSession) {
         guard let before else { return }
         self.before = nil
         do {
-            try session.setSupportsMultichannelContent(before.multichannel)
-            try session.setPreferredSampleRate(before.rate)
-            if before.channels > 0 { try session.setPreferredOutputNumberOfChannels(before.channels) }
+            try session.ask(multichannel: before.multichannel, sampleRate: before.rate, channels: before.channels, activate: false)
         } catch {
             EngineLog.emit("[Passthrough] putting the session back failed: \(error)", category: .engine)
         }
     }
-    #endif
 }
 
 /// Where each burst goes on the source's clock, in carrier frames. Bursts last exactly as long as

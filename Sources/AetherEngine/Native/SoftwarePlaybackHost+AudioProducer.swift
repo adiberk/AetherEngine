@@ -28,8 +28,10 @@ extension SoftwarePlaybackHost {
                            category: .swPlayback)
             return try pcm()
         }
+        audioPassthroughRefusal = nil
         if let passthrough = audioPassthrough, !isLive {
-            if let format = passthrough.sends(codecID: par.pointee.codec_id) {
+            switch passthrough.choice(for: par.pointee) {
+            case .sends(let format):
                 switch PassthroughCarrier.shared.hold() {
                 case .held:
                     if let producer = SoftwarePassthroughProducer(format: format, stream: stream) {
@@ -38,15 +40,16 @@ extension SoftwarePlaybackHost {
                                        + "\(IEC61937Packer.carrierRate) Hz carrier", category: .swPlayback)
                         return (producer, .passthrough(format))
                     }
+                    audioPassthroughRefusal = .couldNotStart(format)
+                    EngineLog.emit("[SWHost] audio: the passthrough producer couldn't be built; decoding as usual", category: .swPlayback)
                 case .refused(let reason):
                     audioPassthroughRefusal = reason
                     EngineLog.emit("[SWHost] audio: passthrough refused (\(reason)); decoding as usual", category: .swPlayback)
                 }
-            } else {
-                if passthroughDecidesCarrier { PassthroughCarrier.shared.release() }
-                if let format = PassthroughFormat.of(codecID: par.pointee.codec_id) {
-                    audioPassthroughRefusal = .notConfirmed(format)
-                }
+            case .decodes(let reason):
+                audioPassthroughRefusal = reason
+            case .notAFormat:
+                break
             }
         }
         guard objectAudioRendering != .off, !isLive else {

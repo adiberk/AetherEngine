@@ -305,8 +305,6 @@ final class SoftwarePlaybackHost {
     var objectAudioRendering: ObjectAudioRendering = .off
     /// The formats sent to the receiver untouched (`LoadOptions.audioPassthrough`), set before `load`.
     var audioPassthrough: AudioPassthrough?
-    /// Whether this session's track decides the passthrough carrier (a title's first session).
-    var passthroughDecidesCarrier = true
     /// Why a track asked to pass through was decoded instead.
     var audioPassthroughRefusal: AudioPassthroughRefusal?
 

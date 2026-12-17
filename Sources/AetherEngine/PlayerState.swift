@@ -648,11 +648,14 @@ public struct LoadOptions: Sendable, Equatable {
     /// The formats sent to an HDMI receiver untouched (`AudioPassthrough`): a VOD track in one of them
     /// goes out as IEC 61937 bursts on a two-channel 192 kHz PCM carrier, ahead of stream copy, object
     /// rendering and the bridge, on the native and the software path; `audioDelivery` reads
-    /// `.passthrough`. The engine holds the audio session at that carrier while such a title plays and
-    /// gives it back at the next title that does not pass through; an output that refuses it (the
-    /// Apple TV's Continuous Audio Connection wraps everything in Dolby MAT) plays the track as it
-    /// would have without this, and `audioPassthroughRefusal` says why. Volume and rate change the
-    /// words, so a host plays such a track at volume 1 (or 0) and at rate 1. Nil (default) sends nothing.
+    /// `.passthrough`. The carrier is the host's to hold for as long as it uses this
+    /// (`AetherEngine.holdPassthroughCarrier()`, from before anything plays, since the output keeps the
+    /// first rate it plays at) and to give back (`releasePassthroughCarrier()`); the engine asks for it
+    /// again at a load that passes a track through and never gives it back by itself. An output that
+    /// refuses it (the Apple TV's Continuous Audio Connection wraps everything in Dolby MAT) plays the
+    /// track as it would have without this, and `audioPassthroughRefusal` says why. Volume and rate
+    /// change the words, so a host plays such a track at volume 1 (or 0) and at rate 1. Nil (default)
+    /// sends nothing.
     public var audioPassthrough: AudioPassthrough? = nil
 
     /// How a 3D source is presented where the system shows stereo (visionOS; elsewhere every source plays

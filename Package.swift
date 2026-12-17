@@ -135,7 +135,9 @@ let package = Package(
         .testTarget(
             name: "AetherEngineTests",
             dependencies: ["AetherEngine"],
-            path: "Tests/AetherEngineTests"
+            path: "Tests/AetherEngineTests",
+            // Read from the source tree by IEC61937PackerTests (`#filePath`), never bundled.
+            exclude: ["PassthroughClips"]
         ),
         .testTarget(
             name: "AetherEngineSMBTests",

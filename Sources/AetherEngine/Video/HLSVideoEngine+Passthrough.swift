@@ -6,9 +6,9 @@ import AetherLibavutil
 extension HLSVideoEngine {
 
     /// The passed-through track's producer when the host asked for passthrough (`AudioPassthrough`)
-    /// and the track is in a confirmed format. Nil means "not this route" and the cascade carries on
-    /// as without it; when the title's first track goes that way, the carrier a previous title held is
-    /// given back, so the next film's 7.1 is not sent as stereo.
+    /// and the track is one it sends. Nil means "not this route" and the cascade carries on as without
+    /// it, with the reason in `audioPassthroughRefusal` for a format passthrough knows. The carrier is
+    /// never given back here: the host holds it for as long as passthrough is on.
     func buildPassthroughProducerIfAsked(
         audioStream: UnsafeMutablePointer<AVStream>,
         sourceAudioStreamIndex: Int32,
@@ -16,13 +16,15 @@ extension HLSVideoEngine {
         audioHLSCodecs: inout String?,
         audioLanguage: String?
     ) -> HLSSegmentProducer? {
-        guard let passthrough = audioPassthrough else { return nil }
-        let par = audioStream.pointee.codecpar.pointee
-        guard let format = passthrough.sends(codecID: par.codec_id), !isLiveSession else {
-            if passthroughDecidesCarrier { PassthroughCarrier.shared.release() }
-            if !isLiveSession, let format = PassthroughFormat.of(codecID: par.codec_id) {
-                audioPassthroughRefusal = .notConfirmed(format)
-            }
+        audioPassthroughRefusal = nil
+        guard let passthrough = audioPassthrough, !isLiveSession else { return nil }
+        let format: PassthroughFormat
+        switch passthrough.choice(for: audioStream.pointee.codecpar.pointee) {
+        case .sends(let sent): format = sent
+        case .decodes(let reason):
+            audioPassthroughRefusal = reason
+            return nil
+        case .notAFormat:
             return nil
         }
         if case .refused(let reason) = PassthroughCarrier.shared.hold() {
@@ -32,7 +34,12 @@ extension HLSVideoEngine {
             return nil
         }
         guard let bridge = PassthroughBridge(format: format, srcTimeBase: audioStream.pointee.time_base),
-              let cp = bridge.encoderCodecpar else { return nil }
+              let cp = bridge.encoderCodecpar else {
+            audioPassthroughRefusal = .couldNotStart(format)
+            EngineLog.emit("[HLSVideoEngine] passthrough bridge for \(sourceCodecLabel) couldn't be built; decoding as usual",
+                           category: .session)
+            return nil
+        }
         let cfg = HLSSegmentProducer.AudioConfig(
             codecpar: cp,
             timeBase: bridge.encoderTimeBase,
@@ -56,6 +63,7 @@ extension HLSVideoEngine {
         } catch {
             EngineLog.emit("[HLSVideoEngine] passthrough producer header write failed (\(error)); decoding as usual",
                            category: .session)
+            audioPassthroughRefusal = .couldNotStart(format)
             savedAudioConfig = nil
             audioBridge = nil
             return nil

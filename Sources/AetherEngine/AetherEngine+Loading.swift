@@ -916,7 +916,6 @@ extension AetherEngine {
             audioBridgeMode: audioBridgeMode,
             objectAudioRendering: loadedOptions.objectAudioRendering,
             audioPassthrough: loadedOptions.audioPassthrough,
-            passthroughDecidesCarrier: passthroughDecidesCarrier,
             stereoPresentation: loadedOptions.stereoPresentation,
             isLiveSession: isLive,
             dvrWindowSeconds: dvrWindowSeconds,
@@ -2068,7 +2067,6 @@ extension AetherEngine {
         host.elType = elType ?? sourceElType
         host.objectAudioRendering = loadedOptions.objectAudioRendering
         host.audioPassthrough = loadedOptions.audioPassthrough
-        host.passthroughDecidesCarrier = passthroughDecidesCarrier
         host.setAudioDelay(loadedOptions.audioDelaySeconds)   // AE#464: before the decoder opens
         host.audioShaping = loadedOptions.audioShaping        // AE#923: likewise
         if isLive { host.liveEdgeCushionSeconds = loadedOptions.liveEdgeCushionSeconds }

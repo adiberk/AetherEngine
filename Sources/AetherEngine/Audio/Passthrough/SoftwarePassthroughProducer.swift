@@ -49,10 +49,12 @@ final class SoftwarePassthroughProducer: SoftwareAudioProducing, @unchecked Send
         guard let data = packet.pointee.data, packet.pointee.size > 0 else { return [] }
         lock.lock()
         defer { lock.unlock() }
+        let packed = packer.pack(UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)))
+        guard packed.took else { return [] }
         let ticks = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
         clock.fed(at: ticks != Int64.min ? av_rescale_q(ticks, timeBase, AVRational(num: 1, den: Int32(IEC61937Packer.carrierRate))) : nil)
         var buffers: [CMSampleBuffer] = []
-        for burst in packer.pack(UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size))) {
+        for burst in packed.bursts {
             let frames = burst.count / IEC61937Packer.bytesPerFrame
             guard let placed = clock.place(frames: frames),
                   let buffer = sampleBuffer(burst, frames: frames, at: placed.start) else { continue }

@@ -1,3 +1,24 @@
+// The IEC 61937 packing here follows FFmpeg's libavformat/spdifenc.c (the burst's preamble and byte
+// order, E-AC-3's six-block grouping, DTS type IV, TrueHD's MAT framing), so this file is under the
+// GNU Lesser General Public License, version 2.1 or later, as that file is:
+//
+//   IEC 61937 muxer
+//   Copyright (c) 2009 Bartlomiej Wolowiec
+//   Copyright (c) 2010, 2020 Anssi Hannula
+//   Copyright (c) 2010 Carl Eugen Hoyos
+//
+//   FFmpeg is free software; you can redistribute it and/or modify it under the terms of the GNU
+//   Lesser General Public License as published by the Free Software Foundation; either version 2.1
+//   of the License, or (at your option) any later version.
+//
+//   FFmpeg is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even
+//   the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser
+//   General Public License for more details.
+//
+//   You should have received a copy of the GNU Lesser General Public License along with FFmpeg; if
+//   not, write to the Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA
+//   02110-1301 USA
+
 import Foundation
 
 /// TrueHD access units laid into MAT frames (IEC 61937-9), each unit at the place its own timing
@@ -39,6 +60,9 @@ struct MATFramer {
     init(room: Int) {
         self.room = room
     }
+
+    /// Whether units are being laid: from the first major sync after a reset.
+    var isLaying: Bool { samplesPerUnit != nil }
 
     mutating func reset() {
         frame = [UInt8](repeating: 0, count: Self.frameBytes)
@@ -83,6 +107,12 @@ struct MATFramer {
         if let previous = previousTiming {
             let due = ((timing - previous) & 0xFFFF) * room / spu
             padding = due - previousSize - debt
+            if abs(padding) >= Self.frameBytes / 2 {
+                // A jump in the units' timing (a damaged stretch, a splice), or so far behind that
+                // catching up means nothing: laid on from here with no padding and nothing owed, as
+                // FFmpeg's `spdif_header_truehd` does for any timing it calls unusual.
+                padding = 0
+            }
             debt = padding < 0 ? -padding : 0
             padding = max(padding, 0)
         }

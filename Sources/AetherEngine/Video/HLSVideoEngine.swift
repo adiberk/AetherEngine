@@ -1157,7 +1157,6 @@ public final class HLSVideoEngine: @unchecked Sendable {
         audioBridgeMode: AudioBridgeMode = .surroundCompat,
         objectAudioRendering: ObjectAudioRendering = .off,
         audioPassthrough: AudioPassthrough? = nil,
-        passthroughDecidesCarrier: Bool = false,
         stereoPresentation: StereoPresentation = .automatic,
         stereoOnAnySystem: Bool = false,
         isLiveSession: Bool = false,
@@ -1219,7 +1218,6 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.audioBridgeMode = audioBridgeMode
         self.objectAudioRendering = objectAudioRendering
         self.audioPassthrough = audioPassthrough
-        self.passthroughDecidesCarrier = passthroughDecidesCarrier
         self.stereoPresentation = stereoPresentation
         self.stereoOnAnySystem = stereoOnAnySystem
         self.isLiveSession = isLiveSession
@@ -1354,9 +1352,6 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
     /// The formats sent to the receiver untouched (`LoadOptions.audioPassthrough`); consulted first.
     let audioPassthrough: AudioPassthrough?
-    /// Whether this session's audio decides the passthrough carrier: true for a title's first session,
-    /// false for a track change within it, which keeps what the title began with.
-    let passthroughDecidesCarrier: Bool
 
     /// Pre-opened demuxer reused by `start()` to skip `avformat_find_stream_info` (~1-3 s on slow CDN).
     /// Consumed in `start()`; unconsumed instances are closed by `stop()`.

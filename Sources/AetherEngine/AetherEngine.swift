@@ -920,14 +920,34 @@ public final class AetherEngine: ObservableObject {
     /// the live pipeline's own classification, so it cannot drift from the running session.
     @Published public internal(set) var audioDelivery: AudioDelivery = .none
 
-    /// Why the track playing was decoded although `LoadOptions.audioPassthrough` asked for its format
-    /// or family to go to the receiver (the output refused the 192 kHz carrier, its format was not
-    /// confirmed), nil when it went out as `.passthrough` or nothing was asked. Published with
-    /// `audioDelivery`.
+    /// Why the track playing was decoded although `LoadOptions.audioPassthrough` was given and its
+    /// format is one passthrough knows (not confirmed, this stream can't be packed, the output refused
+    /// the 192 kHz carrier, the packer couldn't start), nil when it went out as `.passthrough` or
+    /// nothing was asked. Published with `audioDelivery`.
     @Published public internal(set) var audioPassthroughRefusal: AudioPassthroughRefusal?
 
-    /// Whether the session being built decides the passthrough carrier (see `loadSession`).
-    var passthroughDecidesCarrier = true
+    /// Holds the audio session at the passthrough carrier (two channels, 192 kHz, multichannel content
+    /// off) for the host's whole use of `LoadOptions.audioPassthrough`: from before anything plays,
+    /// since the output keeps the first rate it plays at, until `releasePassthroughCarrier()`. The
+    /// engine never gives it back by itself, between titles, seeks, track changes or engine restarts,
+    /// and while it is held every track that isn't passed through plays as stereo at 192 kHz. Asking
+    /// again while held changes nothing the output plays at, so a host asks whenever the session may
+    /// have been disturbed (the app back in front, an interruption over, the route back on HDMI).
+    /// Safe from any thread (the carrier takes its own lock).
+    /// - Returns: nil when held, else why the output refused it (and nothing is left changed).
+    nonisolated public static func holdPassthroughCarrier() -> AudioPassthroughRefusal? {
+        if case .refused(let reason) = PassthroughCarrier.shared.hold() { return reason }
+        return nil
+    }
+
+    /// Gives the passthrough carrier back (the rate, channels and multichannel setting from before the
+    /// first hold): only when the host stops using passthrough.
+    nonisolated public static func releasePassthroughCarrier() {
+        PassthroughCarrier.shared.release()
+    }
+
+    /// Whether the passthrough carrier is held.
+    nonisolated public static var passthroughCarrierIsHeld: Bool { PassthroughCarrier.shared.isHeld }
 
     /// The classification the pipeline serving this session made about itself, or nil while none is
     /// live. Read through the backend rather than by probing all four hosts, so a host left behind by
@@ -4393,7 +4413,8 @@ public final class AetherEngine: ObservableObject {
             if session.category != .playback {
                 try session.setCategory(.playback, mode: .moviePlayback, policy: audioSessionRouteSharingPolicy)
             }
-            if !session.supportsMultichannelContent {
+            // The passthrough carrier turns multichannel content off for as long as the host holds it.
+            if !session.supportsMultichannelContent, !PassthroughCarrier.shared.isHeld {
                 try session.setSupportsMultichannelContent(true)
             }
             EngineLog.emit("[AetherEngine] AVAudioSession: category set off-main, not activated (AVKit drives activation) category=\(session.category.rawValue) mode=\(session.mode.rawValue) policy=\(session.routeSharingPolicy.rawValue) maxChannels=\(session.maximumOutputNumberOfChannels) output=\(session.outputNumberOfChannels)", category: .engine)
@@ -4682,10 +4703,6 @@ public final class AetherEngine: ObservableObject {
         // reopen the same source and keep it; a different item starts at 1.0, so a host whose speed
         // control resets per item cannot end up showing 1.0 over a session still running at 1.5.
         if !Self.rateSurvivesLoad(of: source, loadedURL: loadedURL) { desiredRate = nil }
-        // A new item decides the passthrough carrier afresh; a rebuild of the same one (a track change)
-        // keeps what it began with, so the output never changes rate under the receiver mid-title.
-        passthroughDecidesCarrier = !Self.rateSurvivesLoad(of: source, loadedURL: loadedURL)
-        if options.audioPassthrough == nil { PassthroughCarrier.shared.release() }
         // #199: a live master whose #168 carriage verdict already fired routes straight onto the
         // live-ingest loopback. Remounting the native bypass would burn readyToPlay plus the watchdog
         // grace on a deterministic no-video-track outcome; after an ingest death that discovery tax
@@ -7438,7 +7455,6 @@ public final class AetherEngine: ObservableObject {
 
     public func stop(resetDisplayCriteria: Bool = true, finalTeardown: Bool? = nil) {
         cancelPendingAudioSelection()
-        PassthroughCarrier.shared.release()
         releaseHeldPicture(reason: "stop")
         nextLoadRequestsInPlaceItemHandover = false
         stopInternal(resetDisplayCriteria: resetDisplayCriteria,
@@ -8494,6 +8510,12 @@ public final class AetherEngine: ObservableObject {
     /// audio stutters on after leaving the video and persists off-screen). `.notifyOthersOnDeactivation` so
     /// whatever was interrupted resumes. Best effort: a failure here costs the ring, not the teardown.
     nonisolated static func deactivateSharedAudioSession() {
+        // A held passthrough carrier is the host's for as long as passthrough is on: a session let go
+        // hands the link to the system's own rate, and the next bursts would meet a changed rate.
+        guard !PassthroughCarrier.shared.isHeld else {
+            EngineLog.emit("[AetherEngine] AVAudioSession kept on final teardown: the passthrough carrier holds it", category: .engine)
+            return
+        }
         let started = DispatchTime.now()
         func elapsedMs() -> Int {
             Int((DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000)
