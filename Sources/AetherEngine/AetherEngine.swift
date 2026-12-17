@@ -920,6 +920,15 @@ public final class AetherEngine: ObservableObject {
     /// the live pipeline's own classification, so it cannot drift from the running session.
     @Published public internal(set) var audioDelivery: AudioDelivery = .none
 
+    /// Why the track playing was decoded although `LoadOptions.audioPassthrough` asked for its format
+    /// or family to go to the receiver (the output refused the 192 kHz carrier, its format was not
+    /// confirmed), nil when it went out as `.passthrough` or nothing was asked. Published with
+    /// `audioDelivery`.
+    @Published public internal(set) var audioPassthroughRefusal: AudioPassthroughRefusal?
+
+    /// Whether the session being built decides the passthrough carrier (see `loadSession`).
+    var passthroughDecidesCarrier = true
+
     /// The classification the pipeline serving this session made about itself, or nil while none is
     /// live. Read through the backend rather than by probing all four hosts, so a host left behind by
     /// a teardown cannot answer for the session that replaced it.
@@ -944,6 +953,8 @@ public final class AetherEngine: ObservableObject {
                                         softwareHost: pipeline.software,
                                         audioOnlyHost: pipeline.audioOnly)
         recomputeAudioShapingState()
+        let refusal = playbackBackend == .software ? softwareHost?.audioPassthroughRefusal : nativeVideoSession?.audioPassthroughRefusal
+        if audioPassthroughRefusal != refusal { audioPassthroughRefusal = refusal }
         guard audioDelivery != next else { return }
         audioDelivery = next
         if next != .none {
@@ -4671,6 +4682,10 @@ public final class AetherEngine: ObservableObject {
         // reopen the same source and keep it; a different item starts at 1.0, so a host whose speed
         // control resets per item cannot end up showing 1.0 over a session still running at 1.5.
         if !Self.rateSurvivesLoad(of: source, loadedURL: loadedURL) { desiredRate = nil }
+        // A new item decides the passthrough carrier afresh; a rebuild of the same one (a track change)
+        // keeps what it began with, so the output never changes rate under the receiver mid-title.
+        passthroughDecidesCarrier = !Self.rateSurvivesLoad(of: source, loadedURL: loadedURL)
+        if options.audioPassthrough == nil { PassthroughCarrier.shared.release() }
         // #199: a live master whose #168 carriage verdict already fired routes straight onto the
         // live-ingest loopback. Remounting the native bypass would burn readyToPlay plus the watchdog
         // grace on a deterministic no-video-track outcome; after an ingest death that discovery tax
@@ -7423,6 +7438,7 @@ public final class AetherEngine: ObservableObject {
 
     public func stop(resetDisplayCriteria: Bool = true, finalTeardown: Bool? = nil) {
         cancelPendingAudioSelection()
+        PassthroughCarrier.shared.release()
         releaseHeldPicture(reason: "stop")
         nextLoadRequestsInPlaceItemHandover = false
         stopInternal(resetDisplayCriteria: resetDisplayCriteria,

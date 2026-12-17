@@ -121,6 +121,9 @@ public enum AudioDelivery: String, Sendable, Equatable, CaseIterable {
     /// libavcodec decodes the audio to PCM and the engine renders it itself (the software path without an
     /// object-audio route, and the software audio-only host).
     case decoded
+    /// The source's bitstream goes to an HDMI receiver untouched, packed as IEC 61937 bursts on a
+    /// two-channel 192 kHz PCM carrier (`LoadOptions.audioPassthrough`); the receiver decodes it.
+    case passthrough
     /// The source HAS audio and none of it could be delivered: no libavcodec decoder for it, the
     /// bridge could not be built or could not write its header, no stream could be picked because the
     /// probe left its parameters empty, or a live bridge was built and its decoder produced nothing,
@@ -641,6 +644,16 @@ public struct LoadOptions: Sendable, Equatable {
     /// default): without a codec's trait this is a no-op for that codec, which keeps `audioBridgeMode`
     /// (`AetherEngine.OptionalComponent`).
     public var objectAudioRendering: ObjectAudioRendering
+
+    /// The formats sent to an HDMI receiver untouched (`AudioPassthrough`): a VOD track in one of them
+    /// goes out as IEC 61937 bursts on a two-channel 192 kHz PCM carrier, ahead of stream copy, object
+    /// rendering and the bridge, on the native and the software path; `audioDelivery` reads
+    /// `.passthrough`. The engine holds the audio session at that carrier while such a title plays and
+    /// gives it back at the next title that does not pass through; an output that refuses it (the
+    /// Apple TV's Continuous Audio Connection wraps everything in Dolby MAT) plays the track as it
+    /// would have without this, and `audioPassthroughRefusal` says why. Volume and rate change the
+    /// words, so a host plays such a track at volume 1 (or 0) and at rate 1. Nil (default) sends nothing.
+    public var audioPassthrough: AudioPassthrough? = nil
 
     /// How a 3D source is presented where the system shows stereo (visionOS; elsewhere every source plays
     /// 2D as before). `.automatic` (default) keeps an MV-HEVC stream's second view and presents the frame

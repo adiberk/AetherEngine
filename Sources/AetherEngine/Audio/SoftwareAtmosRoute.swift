@@ -18,6 +18,8 @@ import AetherLibavcodec
 /// `.off` keeps the PCM decode on every codec.
 enum SoftwareAtmosRoute: Equatable, Sendable {
     case pcm
+    /// The bitstream as IEC 61937 bursts for the receiver (`SoftwarePassthroughProducer`).
+    case passthrough(PassthroughFormat)
     case compressedEAC3JOC
     /// E-AC-3 JOC decoded by the system's Atmos decoder into the speaker bed, delivered as PCM
     /// (`SoftwareEAC3AtmosDecoder`). tvOS, where the renderer plays the compressed stream silent.
@@ -107,7 +109,7 @@ enum SoftwareAtmosRoute: Equatable, Sendable {
     var needsAtmosDecoder: Bool {
         switch self {
         case .compressedEAC3JOC, .decodedEAC3JOC: return true
-        case .pcm, .apac, .pcmBed: return false
+        case .pcm, .passthrough, .apac, .pcmBed: return false
         }
     }
 
@@ -115,7 +117,10 @@ enum SoftwareAtmosRoute: Equatable, Sendable {
     /// bed, TrueHD Atmos or DTS:X. Without it some sinks never switch to Dolby MAT and play the bed as
     /// stereo or 7.1 PCM, heights folded away.
     var takesAtmosOutputActivator: Bool {
-        self != .pcm
+        switch self {
+        case .pcm, .passthrough: return false
+        case .compressedEAC3JOC, .decodedEAC3JOC, .apac, .pcmBed: return true
+        }
     }
 
     /// Packets of the source's head the JOC check may look at, and the bytes it may hold. The check

@@ -235,6 +235,17 @@ extension HLSVideoEngine {
             return "audio"
         }()
 
+        // Passthrough: the bitstream to the receiver untouched, ahead of stream copy and the bridges.
+        if !forcedDrop, !shapes, let audioStream = sourceAudioStream, sourceAudioStreamIndex >= 0,
+           let prod = buildPassthroughProducerIfAsked(
+               audioStream: audioStream,
+               sourceAudioStreamIndex: sourceAudioStreamIndex,
+               sourceCodecLabel: sourceCodecLabel,
+               audioHLSCodecs: &audioHLSCodecs,
+               audioLanguage: audioLanguage) {
+            return prod
+        }
+
         if !forcedDrop, !preferBridge, !shapes, let cfg = streamCopyAudio, let vcfg = savedVideoConfig {
             // Pre-flight avformat_write_header: makeProducer is lazy (muxer alloc on first keep-packet), so a
             // failure there (EAC3-from-MKV, missing dec3 extradata, -22 "Cannot write moov atom before EAC3

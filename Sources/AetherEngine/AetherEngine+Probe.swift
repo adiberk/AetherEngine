@@ -958,6 +958,7 @@ extension AetherEngine {
         let codec = track.codec.uppercased()
         switch route {
         case .pcm: return "libavcodec \(codec) → CoreAudio"
+        case .passthrough: return "Passthrough (\(codec))"
         case .compressedEAC3JOC: return "\(codec) Atmos → renderer (compressed)"
         case .decodedEAC3JOC(let layout): return "\(codec) Atmos → PCM \(layout.rawValue) (system decoder)"
         case .apac(let layout):

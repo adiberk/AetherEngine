@@ -303,6 +303,12 @@ final class SoftwarePlaybackHost {
     /// The host's object-audio setting, set before `load`. Anything but `.off` lets Atmos tracks reach
     /// the renderer as Atmos instead of as the PCM decode of their core.
     var objectAudioRendering: ObjectAudioRendering = .off
+    /// The formats sent to the receiver untouched (`LoadOptions.audioPassthrough`), set before `load`.
+    var audioPassthrough: AudioPassthrough?
+    /// Whether this session's track decides the passthrough carrier (a title's first session).
+    var passthroughDecidesCarrier = true
+    /// Why a track asked to pass through was decoded instead.
+    var audioPassthroughRefusal: AudioPassthroughRefusal?
 
     /// AE#923: the host's audio shaping. Active shaping keeps the track on the PCM decode, past both
     /// Atmos routes, and the decoder carries it. Set before the decoder opens.
@@ -1041,6 +1047,7 @@ final class SoftwarePlaybackHost {
         guard decoderOpened else { return .droppedNoPipeline }
         switch route {
         case .pcm: return .decoded
+        case .passthrough: return .passthrough
         case .compressedEAC3JOC: return .streamCopy
         case .apac, .pcmBed, .decodedEAC3JOC: return .bridged
         }
@@ -1048,7 +1055,7 @@ final class SoftwarePlaybackHost {
 
     /// Whether this session plays audio at all, on whichever route.
     var deliversAudio: Bool {
-        audioDelivery == .decoded || audioDelivery == .bridged || audioDelivery == .streamCopy
+        audioDelivery == .decoded || audioDelivery == .bridged || audioDelivery == .streamCopy || audioDelivery == .passthrough
     }
 
     /// Resolve the audio stream index for a SW-host session. `av_find_best_stream` (`bestStream`)

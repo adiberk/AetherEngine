@@ -28,6 +28,27 @@ extension SoftwarePlaybackHost {
                            category: .swPlayback)
             return try pcm()
         }
+        if let passthrough = audioPassthrough, !isLive {
+            if let format = passthrough.sends(codecID: par.pointee.codec_id) {
+                switch PassthroughCarrier.shared.hold() {
+                case .held:
+                    if let producer = SoftwarePassthroughProducer(format: format, stream: stream) {
+                        audioPassthroughRefusal = nil
+                        EngineLog.emit("[SWHost] audio: passed through as IEC 61937 bursts on a 2-channel "
+                                       + "\(IEC61937Packer.carrierRate) Hz carrier", category: .swPlayback)
+                        return (producer, .passthrough(format))
+                    }
+                case .refused(let reason):
+                    audioPassthroughRefusal = reason
+                    EngineLog.emit("[SWHost] audio: passthrough refused (\(reason)); decoding as usual", category: .swPlayback)
+                }
+            } else {
+                if passthroughDecidesCarrier { PassthroughCarrier.shared.release() }
+                if let format = PassthroughFormat.of(codecID: par.pointee.codec_id) {
+                    audioPassthroughRefusal = .notConfirmed(format)
+                }
+            }
+        }
         guard objectAudioRendering != .off, !isLive else {
             if let note = Self.eac3PCMRouteNote(
                 codecID: par.pointee.codec_id, rendering: objectAudioRendering, isLive: isLive,
@@ -73,6 +94,9 @@ extension SoftwarePlaybackHost {
             framesPerPacket: par.pointee.frame_size, isLive: isLive,
             rendering: objectAudioRendering, confirmedJOC: joc?.carriesJOC == true)
         switch route {
+        case .passthrough:
+            // `SoftwareAtmosRoute.route` never names it: passthrough was decided above.
+            return try pcm()
         case .pcm:
             if par.pointee.codec_id == AV_CODEC_ID_EAC3 {
                 EngineLog.emit("[SWHost] audio: E-AC-3 stays PCM (\(probe.pcmReason(channels: par.pointee.ch_layout.nb_channels)))",

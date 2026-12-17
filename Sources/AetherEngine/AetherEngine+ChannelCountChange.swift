@@ -52,7 +52,7 @@ extension AetherEngine {
                 _ = self.enqueueAudioSessionTransition {
                     // Off the main actor (AE#538): the reads, the compare and the write are one step.
                     let session = AVAudioSession.sharedInstance()
-                    guard session.maximumOutputNumberOfChannels > 0,
+                    guard session.maximumOutputNumberOfChannels > 0, !PassthroughCarrier.shared.isHeld,
                           let wanted = AetherEngine.channelPreferenceTarget(
                         preferredNow: session.preferredOutputNumberOfChannels,
                         sourceChannels: sources, maxOutput: session.maximumOutputNumberOfChannels

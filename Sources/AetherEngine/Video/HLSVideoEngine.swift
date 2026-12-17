@@ -623,6 +623,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// no audio track and a source whose audio could not be delivered both leave it nil, and only the
     /// second is a reason for a fallback ladder to demote. Set at each of the cascade's three exits.
     public internal(set) var audioDelivery: AudioDelivery = .none
+    /// Why a track the host asked to pass through was decoded instead, nil when it went out or nothing was asked.
+    var audioPassthroughRefusal: AudioPassthroughRefusal?
 
     /// AE#923: whether the audio pipeline this session built carries `audioShaping`. Set at the
     /// cascade's exits: true only for a bridge opened with active shaping.
@@ -1154,6 +1156,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         undecodableAudioStreamIndices: Set<Int32> = [],
         audioBridgeMode: AudioBridgeMode = .surroundCompat,
         objectAudioRendering: ObjectAudioRendering = .off,
+        audioPassthrough: AudioPassthrough? = nil,
+        passthroughDecidesCarrier: Bool = false,
         stereoPresentation: StereoPresentation = .automatic,
         stereoOnAnySystem: Bool = false,
         isLiveSession: Bool = false,
@@ -1214,6 +1218,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.undecodableAudioStreamIndices = undecodableAudioStreamIndices
         self.audioBridgeMode = audioBridgeMode
         self.objectAudioRendering = objectAudioRendering
+        self.audioPassthrough = audioPassthrough
+        self.passthroughDecidesCarrier = passthroughDecidesCarrier
         self.stereoPresentation = stereoPresentation
         self.stereoOnAnySystem = stereoOnAnySystem
         self.isLiveSession = isLiveSession
@@ -1345,6 +1351,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
     /// TrueHD Atmos and DTS:X delivery (#731, see `ObjectAudioRendering`); consulted before `audioBridgeMode`.
     let objectAudioRendering: ObjectAudioRendering
+
+    /// The formats sent to the receiver untouched (`LoadOptions.audioPassthrough`); consulted first.
+    let audioPassthrough: AudioPassthrough?
+    /// Whether this session's audio decides the passthrough carrier: true for a title's first session,
+    /// false for a track change within it, which keeps what the title began with.
+    let passthroughDecidesCarrier: Bool
 
     /// Pre-opened demuxer reused by `start()` to skip `avformat_find_stream_info` (~1-3 s on slow CDN).
     /// Consumed in `start()`; unconsumed instances are closed by `stop()`.
