@@ -7,7 +7,8 @@ import AetherLibavcodec
 /// `PassthroughClips/` (made by `Scripts/make-passthrough-fixtures.sh`, which keeps FFmpeg's output as
 /// its SHA-256 and size), and the rules the player leans on: TrueHD four times tighter on the carrier,
 /// Dolby Digital at four times its period, DTS's core-only fallback, E-AC-3's grouping, what may be
-/// sent, the clock fed only by what was packed, and the carrier held until the host gives it back.
+/// sent, the clock fed only by what was packed, the carrier held until the host gives it back, and
+/// the quiet bursts it plays while the host plays nothing.
 final class IEC61937PackerTests: XCTestCase {
 
     private static let clips = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("PassthroughClips")
@@ -368,6 +369,110 @@ final class IEC61937PackerTests: XCTestCase {
         XCTAssertEqual(session.preferredSampleRate, 48_000)
         XCTAssertTrue(session.supportsMultichannelContent)
         XCTAssertEqual(PassthroughCarrier(session: nil).hold(), .refused(.noAudioSession))
+    }
+
+    // MARK: - The quiet bursts
+
+    func testAPauseBurstIsTheStandardsAtTheDolbyDigitalPlusPausePeriod() {
+        // Pa, Pb, data type 3, length 32 bits, a gap of 0 and a zero word, as 16-bit little-endian words.
+        XCTAssertEqual([UInt8](QuietBursts.pauseBurst),
+                       [0x72, 0xF8, 0x1F, 0x4E, 0x03, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+        let loop = QuietBursts.loop(.pauseBursts)
+        XCTAssertEqual(loop.count, 1920 * IEC61937Packer.bytesPerFrame, "10 ms of carrier")
+        for start in stride(from: 0, to: loop.count, by: 16) {
+            XCTAssertEqual(loop[start..<start + 16], QuietBursts.pauseBurst[0..<16], "burst at \(start)")
+        }
+    }
+
+    func testEncodedSilenceIsAValidSilentDolbyDigitalPlusFrameInItsStandardBurst() throws {
+        let frame = [UInt8](QuietBursts.silentFrame)
+        XCTAssertEqual(frame.count, 384)
+        XCTAssertEqual(Array(frame[0..<2]), [0x0B, 0x77], "sync word")
+        XCTAssertEqual((((Int(frame[2]) & 7) << 8 | Int(frame[3])) + 1) * 2, frame.count, "frmsiz")
+        XCTAssertEqual(frame[4] >> 6, 0, "48 kHz")
+        XCTAssertEqual(frame[4] >> 4 & 3, 3, "six audio blocks")
+        XCTAssertEqual(frame[5] >> 3, 16, "E-AC-3")
+
+        let burst = [UInt8](QuietBursts.loop(.encodedSilence))
+        XCTAssertEqual(burst.count, 6144 * IEC61937Packer.bytesPerFrame, "one burst at its standard period")
+        XCTAssertEqual(Array(burst[0..<8]), [0x72, 0xF8, 0x1F, 0x4E, 0x15, 0x00, 0x80, 0x01], "type 21, 384 bytes")
+        for i in stride(from: 0, to: frame.count, by: 2) {
+            XCTAssertEqual(burst[8 + i], frame[i + 1])
+            XCTAssertEqual(burst[8 + i + 1], frame[i])
+        }
+        XCTAssertTrue(burst[(8 + frame.count)...].allSatisfy { $0 == 0 })
+
+        // FFmpeg's own decoder gives the frame back as six channels of 1,536 samples of silence.
+        let codec = try XCTUnwrap(avcodec_find_decoder(AV_CODEC_ID_EAC3))
+        var context = avcodec_alloc_context3(codec)
+        defer { avcodec_free_context(&context) }
+        XCTAssertEqual(avcodec_open2(context, codec, nil), 0)
+        var packet = av_packet_alloc()
+        defer { av_packet_free(&packet) }
+        XCTAssertEqual(av_new_packet(packet, Int32(frame.count)), 0)
+        packet!.pointee.data.update(from: frame, count: frame.count)
+        XCTAssertEqual(avcodec_send_packet(context, packet), 0)
+        var decoded = av_frame_alloc()
+        defer { av_frame_free(&decoded) }
+        XCTAssertEqual(avcodec_receive_frame(context, decoded), 0)
+        let out = try XCTUnwrap(decoded)
+        XCTAssertEqual(out.pointee.nb_samples, 1536)
+        XCTAssertEqual(out.pointee.ch_layout.nb_channels, 6)
+        XCTAssertEqual(AVSampleFormat(rawValue: out.pointee.format), AV_SAMPLE_FMT_FLTP)
+        var loudest: Float = 0
+        for channel in 0..<6 {
+            let samples = UnsafeRawPointer(out.pointee.extended_data[channel]!).assumingMemoryBound(to: Float.self)
+            for i in 0..<Int(out.pointee.nb_samples) { loudest = max(loudest, abs(samples[i])) }
+        }
+        XCTAssertLessThan(loudest, 1e-4, "below -80 dBFS: the decoder's dither at most")
+    }
+
+    /// An output that says what it was asked to play.
+    private final class FakeQuietOutput: QuietOutput {
+        var played: [Data] = []
+        var isPlaying = false
+        func play(_ loop: Data) -> Bool {
+            played.append(loop)
+            isPlaying = true
+            return true
+        }
+        func stop() { isPlaying = false }
+    }
+
+    func testQuietBurstsPlayOnlyOnAHeldCarrierAndStopWhenItIsGivenBack() {
+        let session = FakeSession()
+        let output = FakeQuietOutput()
+        let carrier = PassthroughCarrier(session: session, quietOutput: output)
+        XCTAssertFalse(carrier.quiet(.pauseBursts), "never on a carrier not held")
+        XCTAssertTrue(output.played.isEmpty)
+        XCTAssertEqual(carrier.hold(), .held)
+        XCTAssertTrue(carrier.quiet(.pauseBursts))
+        XCTAssertEqual(output.played, [QuietBursts.loop(.pauseBursts)])
+        XCTAssertEqual(carrier.quietPlaying, .pauseBursts)
+        XCTAssertTrue(carrier.quiet(.pauseBursts))
+        XCTAssertEqual(output.played.count, 1, "asked again, the same loop carries on untouched")
+        output.isPlaying = false
+        XCTAssertTrue(carrier.quiet(.pauseBursts))
+        XCTAssertEqual(output.played.count, 2, "an output the system stopped starts again")
+        carrier.hush()
+        XCTAssertFalse(output.isPlaying)
+        XCTAssertNil(carrier.quietPlaying)
+        XCTAssertTrue(carrier.quiet(.encodedSilence))
+        XCTAssertEqual(output.played.last, QuietBursts.loop(.encodedSilence))
+        carrier.release()
+        XCTAssertFalse(output.isPlaying, "given back, the carrier plays nothing")
+        XCTAssertNil(carrier.quietPlaying)
+    }
+
+    func testACarrierRefusedOnAskingAgainStopsTheQuietBursts() {
+        let session = FakeSession()
+        let output = FakeQuietOutput()
+        let carrier = PassthroughCarrier(session: session, quietOutput: output)
+        XCTAssertEqual(carrier.hold(), .held)
+        XCTAssertTrue(carrier.quiet(.pauseBursts))
+        session.wrapsInMAT = true
+        XCTAssertEqual(carrier.hold(), .refused(.outputWrapsInDolbyMAT))
+        XCTAssertFalse(output.isPlaying, "bursts on an output that wraps everything in MAT are noise")
     }
 
     func testBurstsAreLaidEndToEndFromTheFirstPacketAndFollowAJump() {

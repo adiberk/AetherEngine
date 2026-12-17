@@ -38,9 +38,13 @@ extension AVAudioSession: CarrierSession {
 /// asks again (the same values, no change of rate) for its verdict. While it is held every other
 /// track plays as stereo at 192 kHz, and nothing in the engine writes the session's rate, channels or
 /// multichannel setting, nor lets the session go at a teardown.
+///
+/// While the host plays nothing the carrier can play quiet bursts (`quiet(_:)`), so the receiver
+/// is already decoding when a track's first burst comes; the host stops them (`hush()`) before
+/// anything else sounds, since the output sums every sound and a burst summed with anything is noise.
 final class PassthroughCarrier: @unchecked Sendable {
     #if os(iOS) || os(tvOS)
-    static let shared = PassthroughCarrier(session: AVAudioSession.sharedInstance())
+    static let shared = PassthroughCarrier(session: AVAudioSession.sharedInstance(), quietOutput: QuietEngineOutput())
     #else
     static let shared = PassthroughCarrier(session: nil)
     #endif
@@ -66,12 +70,58 @@ final class PassthroughCarrier: @unchecked Sendable {
     private let lock = NSLock()
     /// What the session had before the first hold: what a release puts back.
     private var before: (rate: Double, channels: Int, multichannel: Bool)?
+    private let quietOutput: (any QuietOutput)?
+    private var quietNow: (kind: PassthroughQuiet, since: Date)?
+    private var hushedAt: Date?
 
-    init(session: (any CarrierSession)?) {
+    init(session: (any CarrierSession)?, quietOutput: (any QuietOutput)? = nil) {
         self.session = session
+        self.quietOutput = quietOutput
     }
 
     var isHeld: Bool { lock.withLock { before != nil } }
+
+    /// The quiet bursts playing, if any.
+    var quietPlaying: PassthroughQuiet? { lock.withLock { quietOutput?.isPlaying == true ? quietNow?.kind : nil } }
+
+    /// Plays `kind` while the carrier is held; false when it isn't held (nothing plays) or the output
+    /// wouldn't start. Asked again while they play, the same bursts carry on untouched; an output the
+    /// system stopped (an interruption, the app away) starts again.
+    @discardableResult
+    func quiet(_ kind: PassthroughQuiet) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard before != nil, let quietOutput else { return false }
+        if quietNow?.kind == kind, quietOutput.isPlaying { return true }
+        guard quietOutput.play(QuietBursts.loop(kind)) else {
+            quietNow = nil
+            return false
+        }
+        let now = Date()
+        let silence = hushedAt.map { String(format: " after %.3f s of nothing", now.timeIntervalSince($0)) } ?? ""
+        EngineLog.emit("[Passthrough] quiet bursts \(kind.rawValue) on the carrier\(silence)", category: .engine)
+        quietNow = (kind, now)
+        hushedAt = nil
+        return true
+    }
+
+    /// Stops the quiet bursts at once, if they play: before anything else is played.
+    func hush() {
+        lock.lock()
+        defer { lock.unlock() }
+        hushLocked()
+    }
+
+    /// Caller holds `lock`.
+    private func hushLocked() {
+        guard let quietNow else { return }
+        quietOutput?.stop()
+        self.quietNow = nil
+        let now = Date()
+        hushedAt = now
+        EngineLog.emit("[Passthrough] quiet bursts \(quietNow.kind.rawValue) gave way after "
+                       + String(format: "%.3f s", now.timeIntervalSince(quietNow.since)), category: .engine)
+    }
 
     /// Holds the carrier, or says why the output refused it (and puts back what it had changed). Held
     /// already, it asks for the same values again, which changes nothing the output plays at.
@@ -109,6 +159,7 @@ final class PassthroughCarrier: @unchecked Sendable {
     /// Caller holds `lock`.
     private func putBack(_ session: any CarrierSession) {
         guard let before else { return }
+        hushLocked()
         self.before = nil
         do {
             try session.ask(multichannel: before.multichannel, sampleRate: before.rate, channels: before.channels, activate: false)

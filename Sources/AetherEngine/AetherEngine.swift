@@ -949,6 +949,26 @@ public final class AetherEngine: ObservableObject {
     /// Whether the passthrough carrier is held.
     nonisolated public static var passthroughCarrierIsHeld: Bool { PassthroughCarrier.shared.isHeld }
 
+    /// Plays quiet bursts on the held carrier (`PassthroughQuiet`) while the host plays nothing, so the
+    /// receiver is decoding before a passed-through track's first burst. The output sums every sound
+    /// the app plays, and a burst summed with anything is noise, so the host calls
+    /// `hushPassthroughCarrier()` before anything else sounds (the engine does before its own loads and
+    /// plays, too). Asking again while they play changes nothing, and starts them again if the system
+    /// stopped them; releasing the carrier stops them.
+    /// - Returns: false when the carrier isn't held or the output wouldn't start them.
+    @discardableResult
+    nonisolated public static func quietPassthroughCarrier(_ quiet: PassthroughQuiet) -> Bool {
+        PassthroughCarrier.shared.quiet(quiet)
+    }
+
+    /// Stops the carrier's quiet bursts at once, if they play.
+    nonisolated public static func hushPassthroughCarrier() {
+        PassthroughCarrier.shared.hush()
+    }
+
+    /// The quiet bursts the carrier plays now, if any.
+    nonisolated public static var passthroughQuietPlaying: PassthroughQuiet? { PassthroughCarrier.shared.quietPlaying }
+
     /// The classification the pipeline serving this session made about itself, or nil while none is
     /// live. Read through the backend rather than by probing all four hosts, so a host left behind by
     /// a teardown cannot answer for the session that replaced it.
@@ -4577,6 +4597,8 @@ public final class AetherEngine: ObservableObject {
             abandonStartupContinuation()
             throw CancellationError()
         }
+        // Whatever this load plays never sums with the carrier's quiet bursts, whoever forgot to stop them.
+        PassthroughCarrier.shared.hush()
         let attempt = LoadAttempt()
         defer { if let gen = attempt.generation { waitingLoadGenerations.remove(gen) } }
         do {
@@ -6416,6 +6438,7 @@ public final class AetherEngine: ObservableObject {
     }
 
     public func play() {
+        PassthroughCarrier.shared.hush()
         recordTransportDuringRebuild(playing: true)
         if deferPlayForInterruption() { return }
         // AetherEngine#164: a VOD parked at its final frame (scrubbed to the end, or paused there)
