@@ -955,14 +955,16 @@ public final class AetherEngine: ObservableObject {
     /// Whether the passthrough carrier is held.
     nonisolated public static var passthroughCarrierIsHeld: Bool { PassthroughCarrier.shared.isHeld }
 
-    /// What the held carrier plays around a passed-through title (`PassthroughQuiet`), nil for nothing:
-    /// the lead-in. It starts when a load commits a track to passthrough and gives way just before the
-    /// track's first burst (the native item ready to play, the software clock starting), and plays
-    /// again while such a title is paused, giving way as it plays on; it never plays while anything
+    /// Which lead-in the held carrier plays around a passed-through title (`PassthroughLeadIn`: each
+    /// format its own, pause bursts or encoded silence for all), nil for none; each is made for the
+    /// track's format (a pause burst at its period, a silent frame of its own kind). It starts when a
+    /// load commits a track to passthrough and gives way just before the track's first burst (the
+    /// native item ready to play, the software clock starting), and plays again while such a title is
+    /// paused, giving way as it plays on; it never plays while anything
     /// of the engine renders sound, nor around a track that isn't passed through, and stops at a stop,
     /// at the next load and when the carrier is given back. So a receiver that has to find the bursts
     /// in the words is already decoding when the track arrives. Set by the host, once (default nil).
-    nonisolated public static var passthroughLeadIn: PassthroughQuiet? {
+    nonisolated public static var passthroughLeadIn: PassthroughLeadIn? {
         get { PassthroughCarrier.shared.leadInBursts }
         set { PassthroughCarrier.shared.leadInBursts = newValue }
     }

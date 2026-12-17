@@ -10,59 +10,122 @@ import Foundation
 /// (2026-12-17). Once it has locked on it stays so across seconds of silence.
 public enum PassthroughQuiet: String, Sendable, Hashable, CaseIterable {
     /// IEC 61937-1 pause bursts: no audio in them at all. A receiver that still plays them as PCM
-    /// plays a constant and a 48 kHz tone, nothing anyone hears.
+    /// plays a constant and a tone of 48 or 64 kHz, nothing anyone hears.
     case pauseBursts
-    /// Dolby Digital Plus frames of silence, in the bursts a film's own would ride in: for a receiver
-    /// that ignores pause bursts. One that dropped back to PCM would play these as a buzz.
+    /// Silent frames of the track's own kind (DTS before DTS, Dolby Digital Plus before the Dolby
+    /// formats), in the bursts a film's own would ride in: for a receiver that ignores pause bursts or
+    /// has to find a format afresh. One still playing PCM would play these as a buzz (about -17 dBFS
+    /// for DTS's, -24 for Dolby Digital Plus's).
     case encodedSilence
+}
+
+/// Which lead-in each format gets (`AetherEngine.passthroughLeadIn`).
+public enum PassthroughLeadIn: String, Sendable, Hashable, CaseIterable {
+    /// Each format its own: pause bursts before Dolby Digital, Dolby Digital Plus and TrueHD (heard
+    /// clean on the owner's bar before both Dolby formats, 2026-12-17), encoded silence before DTS (the
+    /// same bar still played a DTS track's first second as static after pause bursts).
+    case byFormat
+    /// Pause bursts before every format, at that format's pause period.
+    case pauseBursts
+    /// Encoded silence before every format: a silent DTS frame before DTS, a silent Dolby Digital Plus
+    /// frame before the others.
+    case encodedSilence
+
+    /// What plays before a track of `format`.
+    public func quiet(for format: PassthroughFormat) -> PassthroughQuiet {
+        switch self {
+        case .byFormat: format == .dts ? .encodedSilence : .pauseBursts
+        case .pauseBursts: .pauseBursts
+        case .encodedSilence: .encodedSilence
+        }
+    }
 }
 
 /// The bytes of the quiet bursts, as the carrier's samples (16-bit little-endian words, two channels).
 enum QuietBursts {
-    /// One stretch of carrier the player repeats without a seam: whole bursts only.
-    static func loop(_ quiet: PassthroughQuiet) -> Data {
+    /// One stretch of carrier the player repeats without a seam, made for a track of `format`: whole
+    /// bursts only.
+    static func loop(_ quiet: PassthroughQuiet, for format: PassthroughFormat) -> Data {
         switch quiet {
         case .pauseBursts:
-            let burst = pauseBurst
-            return Data((0..<pausesPerLoop).flatMap { _ in burst })
+            let period = pausePeriodFrames(for: format)
+            let burst = pauseBurst(periodFrames: period)
+            return Data((0..<(loopFrames / period)).flatMap { _ in burst })
         case .encodedSilence:
-            return silenceBurst
+            return format == .dts ? dtsSilenceBurst : dolbyDigitalPlusSilenceBurst
         }
     }
 
     // MARK: - Pause bursts (IEC 61937-1, data type 3)
 
-    /// The pause burst's repetition period, in carrier frames: 4, the period IEC 61937-3 gives a pause
-    /// between Dolby Digital Plus bursts (and Kodi uses between E-AC-3 and TrueHD bursts; 3 between
-    /// Dolby Digital's), the formats the 192 kHz carrier was made for.
-    static let pausePeriodFrames = 4
-    /// 1,920 frames, 10 ms of carrier.
-    static let pausesPerLoop = IEC61937Packer.carrierRate / 100 / pausePeriodFrames
+    /// A pause burst's repetition period, in carrier frames, for the stream it stands in for: 3 for DTS
+    /// (and Dolby Digital), 4 for Dolby Digital Plus and TrueHD, as Kodi's `CAEBitstreamPacker::PackPause`
+    /// picks it (xbmc master 385cc675, `xbmc/cores/AudioEngine/Utils/AEBitstreamPacker.cpp`; IEC 61937-3
+    /// and -5's own text wasn't to hand). Dolby Digital keeps 4, the period heard clean before it.
+    static func pausePeriodFrames(for format: PassthroughFormat) -> Int {
+        format == .dts ? 3 : 4
+    }
+
+    /// 1,920 frames, 10 ms of carrier: a whole number of either period.
+    static let loopFrames = IEC61937Packer.carrierRate / 100
 
     /// Pa, Pb, the data type 3 (pause) with nothing in its other bits, the length 32 bits, then the
-    /// payload: the gap's length in the audio's samples, and a word kept at zero. The gap length is
-    /// optional and a following pause carries 0; the carrier's gap has no known end, so every pause
-    /// carries 0. Followed from IEC 61937-1's pause data-burst as Kodi's `CAEPackIEC61937::PackPause`
-    /// (xbmc master 385cc675, `xbmc/cores/AudioEngine/Utils/AEPackIEC61937.cpp`) lays it out and
-    /// `CAEBitstreamPacker::PackPause` picks its period; nothing of Kodi's (GPL) code is taken.
-    static let pauseBurst: Data = {
-        var out = Data(capacity: pausePeriodFrames * IEC61937Packer.bytesPerFrame)
+    /// payload: the gap's length in the audio's samples, and a word kept at zero; zeros to the period.
+    /// The gap length is optional and a following pause carries 0; the carrier's gap has no known end,
+    /// so every pause carries 0. Followed from IEC 61937-1's pause data-burst as Kodi's
+    /// `CAEPackIEC61937::PackPause` (xbmc master 385cc675, `xbmc/cores/AudioEngine/Utils/
+    /// AEPackIEC61937.cpp`) lays it out; nothing of Kodi's (GPL) code is taken. At a period of 3 the
+    /// burst is the header and payload alone.
+    static func pauseBurst(periodFrames: Int) -> Data {
+        var out = Data(capacity: periodFrames * IEC61937Packer.bytesPerFrame)
         for word in [0xF872, 0x4E1F, 3, 32, 0, 0] as [UInt16] {
             out.append(UInt8(truncatingIfNeeded: word))
             out.append(UInt8(truncatingIfNeeded: word >> 8))
         }
-        out.append(Data(count: pausePeriodFrames * IEC61937Packer.bytesPerFrame - out.count))
+        out.append(Data(count: periodFrames * IEC61937Packer.bytesPerFrame - out.count))
         return out
+    }
+
+    // MARK: - Encoded silence: DTS (IEC 61937-5, data type 17)
+
+    /// One DTS core frame of silence: 48 kHz, 16 blocks (512 samples), 5.1, 768 kb/s, 1,024 bytes,
+    /// big-endian. Made once by FFmpeg 9.0.2's `dca` encoder from `anullsrc=r=48000:cl=5.1` (`-strict -2
+    /// -b:a 768k -f dts`, its lowest rate; the fourth frame, every frame after the first two being the
+    /// same); FFmpeg's own decoder gives it back as exact zeros. The encoder's output for no input: no
+    /// one's sound, and nothing of FFmpeg's code.
+    static let silentDTSFrame = Data(base64Encoded: """
+        f/6AAfw8P/J14AU4AAnve97///+AAAA22ySSAAH/gAADbbbbbbbbbYAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAA\
+        AAD3uuuXXXvezM2ZuqcAAAHvddcuuve9mZszdU4AAAPe665dde97MzZm6pwAAAe911y66972ZmzN1TgAAA97rrl1173szNmb\
+        qnAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAECBAgQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAgQIEAAAAAAAAAAAAAAAAAA\
+        AAAAAAAAAAAAAAQIECBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAECBAgQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAgQIEAA\
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACkkkkkkkkiIiIiIiIiIgAAAAAAAAAAIiIiIiIiIiIkkkkkkkkkkkkVVVVV\
+        VVVVVWqqqqqAAAAAAAAAAAAAAAAAAAAAJJJJJJJJIiIiIiIiIiIAAAAAAAAAACIiIiIiIiIiJJJJJJJJJJJJFVVVVVVVVVVq\
+        qqqqgAAAAAAAAAAAAAAAAAAAACSSSSSSSSIiIiIiIiIiAAAAAAAAAAAiIiIiIiIiIiSSSSSSSSSSSRVVVVVVVVVVaqqqqoAA\
+        AAAAAAAAAAAAAAAAAAAkkkkkkkkiIiIiIiIiIgAAAAAAAAAAIiIiIiIiIiIkkkkkkkkkkkkVVVVVVVVVVWqqqqqAAAAAAAAA\
+        AAAAAAAAAAAAJJJJJJJJIiIiIiIiIiIAAAAAAAAAACIiIiIiIiIiJJJJJJJJJJJJFVVVVVVVVVVqqqqqgAAAAAAAAAAAAAAA\
+        AAAAACSSSSSSSSIiIiIiIiIiAAAAAAAAAAAiIiIiIiIiIiSSSSSSSSSSSRVVVVVVVVVVaqqqqoAAAAAAAAAAAAAAAAAAAAAk\
+        kkkkkkkiIiIiIiIiIgAAAAAAAAAAIiIiIiIiIiIkkkkkkkkkkkkVVVVVVVVVVWqqqqqAAAAAAAAAAAAAAAAAAAAAJJJJJJJJ\
+        IiIiIiIiIiIAAAAAAAAAACIiIiIiIiIiJJJJJJJJJJJJFVVVVVVVVVVqqqqqgAAAAAAAAAAAAAAAAAAAACSSSSSSSSIiIiIi\
+        IiIiAAAAAAAAAAAiIiIiIiIiIiSSSSSSSSSSSRVVVVVVVVVVaqqqqoAAAAAAAAAAAAAAAAAAAAAkkkkkkkkiIiIiIiIiIgAA\
+        AAAAAAAAIiIiIiIiIiIkkkkkkkkkkkkVVVVVVVVVVWqqqqqAAAAAAAAAAAAAAAAAAAAAP//AAAAAAAAAAAAAAAAAAAAAAAAA\
+        AAAAAAAAAAAAAAAAAAAAAA==
+        """, options: .ignoreUnknownCharacters)!
+
+    /// The silent DTS frame in the type IV burst a film's own DTS rides in (2,048 carrier frames for 512
+    /// samples at 48 kHz), packed as a film's frames are.
+    static let dtsSilenceBurst: Data = {
+        var packer = IEC61937Packer(format: .dts)
+        return silentDTSFrame.withUnsafeBytes { packer.pack($0).bursts.first! }
     }()
 
-    // MARK: - Encoded silence (IEC 61937-3, data type 21)
+    // MARK: - Encoded silence: Dolby Digital Plus (IEC 61937-3, data type 21)
 
     /// One Dolby Digital Plus frame of silence: 48 kHz, six audio blocks (1,536 samples, 32 ms), 5.1,
     /// 96 kb/s, 384 bytes. Made once by FFmpeg 9.0.2's `eac3` encoder from `anullsrc=r=48000:cl=5.1`
     /// (`-b:a 96k -f eac3`, the fourth frame, every frame after the first two being the same); FFmpeg's
     /// own decoder gives it back as silence (its dither, below -100 dBFS). It is the encoder's output
     /// for no input: no one's sound, and nothing of FFmpeg's code.
-    static let silentFrame = Data(base64Encoded: """
+    static let silentDolbyDigitalPlusFrame = Data(base64Encoded: """
         C3cAvz+HwAAgAAAAAgAAAAOwHwAEBAQBAQEAQEBAEBAQBAQEGPnz58+fPnz58+ff86vnz58+fPnz58f86vnz58+fPnz58f86\
         vnz58+fPnz58f86vnz58+fPnz58f86vnz58+fPnz58f86gAAADa1rWta18AAAbWta1rXwAABta1rWtfAAAG1rWta1r4AAA2t\
         a1rWvgAADAAAABta1rWta+AAANrWta1r4AAA2ta1rWvgAADa1rWta18AAAbWta1rXwAABgAAAA2ta1rWtfAAAG1rWta18AAA\
@@ -73,8 +136,8 @@ enum QuietBursts {
 
     /// The silent frame in a Dolby Digital Plus burst at its standard period on the carrier (6,144
     /// frames), packed as a film's own frames are.
-    static let silenceBurst: Data = {
+    static let dolbyDigitalPlusSilenceBurst: Data = {
         var packer = IEC61937Packer(format: .dolbyDigitalPlus)
-        return silentFrame.withUnsafeBytes { packer.pack($0).bursts.first! }
+        return silentDolbyDigitalPlusFrame.withUnsafeBytes { packer.pack($0).bursts.first! }
     }()
 }

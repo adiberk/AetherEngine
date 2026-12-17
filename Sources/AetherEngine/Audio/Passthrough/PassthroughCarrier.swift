@@ -73,8 +73,10 @@ final class PassthroughCarrier: @unchecked Sendable {
     /// What the session had before the first hold: what a release puts back.
     private var before: (rate: Double, channels: Int, multichannel: Bool)?
     private let quietOutput: (any QuietOutput)?
-    private var leadInKind: PassthroughQuiet?
+    private var leadInChoice: PassthroughLeadIn?
     private var leadIn: (kind: PassthroughQuiet, cause: LeadInCause, since: Date)?
+    /// The passed-through track's format, from its load until it stops: what a pause's lead-in is made for.
+    private var leadInFormat: PassthroughFormat?
     /// When the lead-in last gave way and to what, until the sound it gave way to began.
     private var gaveWay: (at: Date, to: String)?
     /// What of the engine renders sound now (a native host playing, a software clock running).
@@ -96,13 +98,13 @@ final class PassthroughCarrier: @unchecked Sendable {
         case paused
     }
 
-    /// What the lead-in plays (`AetherEngine.passthroughLeadIn`), nil for none.
-    var leadInBursts: PassthroughQuiet? {
-        get { lock.withLock { leadInKind } }
+    /// Which lead-in each format gets (`AetherEngine.passthroughLeadIn`), nil for none.
+    var leadInBursts: PassthroughLeadIn? {
+        get { lock.withLock { leadInChoice } }
         set {
             lock.lock()
             defer { lock.unlock() }
-            leadInKind = newValue
+            leadInChoice = newValue
             EngineLog.emit("[Passthrough] lead-in around a passed-through title: \(newValue?.rawValue ?? "none")", category: .engine)
             if newValue == nil { endLocked("the lead-in was turned off") }
         }
@@ -113,14 +115,16 @@ final class PassthroughCarrier: @unchecked Sendable {
         lock.withLock { quietOutput?.isPlaying == true ? leadIn.map { ($0.kind, $0.cause) } : nil }
     }
 
-    /// Starts the lead-in for `cause`: only with a kind set, on a held carrier, and while nothing of the
-    /// engine renders sound. One already playing carries on and takes the new cause. False when none
-    /// plays.
+    /// Starts the lead-in for `cause`, made for a track of `format` (a load's; a pause's is the one its
+    /// load gave): only with a lead-in chosen, on a held carrier, and while nothing of the engine renders
+    /// sound. One already playing carries on and takes the new cause. False when none plays.
     @discardableResult
-    func startLeadIn(_ cause: LeadInCause) -> Bool {
+    func startLeadIn(_ cause: LeadInCause, format: PassthroughFormat? = nil) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard let kind = leadInKind, before != nil, let quietOutput else { return false }
+        if let format { leadInFormat = format }
+        guard let choice = leadInChoice, let format = leadInFormat, before != nil, let quietOutput else { return false }
+        let kind = choice.quiet(for: format)
         guard renderers.isEmpty else {
             EngineLog.emit("[Passthrough] no lead-in for a \(cause.rawValue): the engine's sound still renders", category: .engine)
             return false
@@ -129,13 +133,13 @@ final class PassthroughCarrier: @unchecked Sendable {
             self.leadIn = (kind, cause, leadIn.since)
             return true
         }
-        guard quietOutput.play(QuietBursts.loop(kind)) else {
+        guard quietOutput.play(QuietBursts.loop(kind, for: format)) else {
             leadIn = nil
             return false
         }
         leadIn = (kind, cause, Date())
         gaveWay = nil
-        EngineLog.emit("[Passthrough] lead-in \(kind.rawValue) for a \(cause.rawValue)", category: .engine)
+        EngineLog.emit("[Passthrough] lead-in \(kind.rawValue) for a \(cause.rawValue) of \(format.rawValue)", category: .engine)
         return true
     }
 
@@ -190,6 +194,7 @@ final class PassthroughCarrier: @unchecked Sendable {
     /// Caller holds `lock`.
     private func endLocked(_ why: String) {
         gaveWay = nil
+        leadInFormat = nil
         guard let leadIn else { return }
         stopLocked()
         EngineLog.emit("[Passthrough] lead-in \(leadIn.kind.rawValue) stopped: \(why)", category: .engine)

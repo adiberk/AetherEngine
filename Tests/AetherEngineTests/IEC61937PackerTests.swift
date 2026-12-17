@@ -373,19 +373,21 @@ final class IEC61937PackerTests: XCTestCase {
 
     // MARK: - The quiet bursts
 
-    func testAPauseBurstIsTheStandardsAtTheDolbyDigitalPlusPausePeriod() {
+    func testAPauseBurstIsTheStandardsAtThePeriodOfTheStreamItStandsIn() {
         // Pa, Pb, data type 3, length 32 bits, a gap of 0 and a zero word, as 16-bit little-endian words.
-        XCTAssertEqual([UInt8](QuietBursts.pauseBurst),
-                       [0x72, 0xF8, 0x1F, 0x4E, 0x03, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
-        let loop = QuietBursts.loop(.pauseBursts)
-        XCTAssertEqual(loop.count, 1920 * IEC61937Packer.bytesPerFrame, "10 ms of carrier")
-        for start in stride(from: 0, to: loop.count, by: 16) {
-            XCTAssertEqual(loop[start..<start + 16], QuietBursts.pauseBurst[0..<16], "burst at \(start)")
+        let words: [UInt8] = [0x72, 0xF8, 0x1F, 0x4E, 0x03, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00]
+        for (format, period) in [(PassthroughFormat.dolbyDigital, 4), (.dolbyDigitalPlus, 4), (.trueHD, 4), (.dts, 3)] {
+            let burst = words + [UInt8](repeating: 0, count: period * 4 - words.count)
+            let loop = QuietBursts.loop(.pauseBursts, for: format)
+            XCTAssertEqual(loop.count, 1920 * IEC61937Packer.bytesPerFrame, "10 ms of carrier")
+            for start in stride(from: 0, to: loop.count, by: burst.count) {
+                XCTAssertEqual([UInt8](loop[start..<start + burst.count]), burst, "\(format) burst at \(start)")
+            }
         }
     }
 
     func testEncodedSilenceIsAValidSilentDolbyDigitalPlusFrameInItsStandardBurst() throws {
-        let frame = [UInt8](QuietBursts.silentFrame)
+        let frame = [UInt8](QuietBursts.silentDolbyDigitalPlusFrame)
         XCTAssertEqual(frame.count, 384)
         XCTAssertEqual(Array(frame[0..<2]), [0x0B, 0x77], "sync word")
         XCTAssertEqual((((Int(frame[2]) & 7) << 8 | Int(frame[3])) + 1) * 2, frame.count, "frmsiz")
@@ -393,7 +395,7 @@ final class IEC61937PackerTests: XCTestCase {
         XCTAssertEqual(frame[4] >> 4 & 3, 3, "six audio blocks")
         XCTAssertEqual(frame[5] >> 3, 16, "E-AC-3")
 
-        let burst = [UInt8](QuietBursts.loop(.encodedSilence))
+        let burst = [UInt8](QuietBursts.loop(.encodedSilence, for: .dolbyDigitalPlus))
         XCTAssertEqual(burst.count, 6144 * IEC61937Packer.bytesPerFrame, "one burst at its standard period")
         XCTAssertEqual(Array(burst[0..<8]), [0x72, 0xF8, 0x1F, 0x4E, 0x15, 0x00, 0x80, 0x01], "type 21, 384 bytes")
         for i in stride(from: 0, to: frame.count, by: 2) {
@@ -427,6 +429,60 @@ final class IEC61937PackerTests: XCTestCase {
         XCTAssertLessThan(loudest, 1e-4, "below -80 dBFS: the decoder's dither at most")
     }
 
+    func testEncodedSilenceBeforeDTSIsAValidSilentDTSCoreFrameInItsTypeIVBurst() throws {
+        let frame = [UInt8](QuietBursts.silentDTSFrame)
+        XCTAssertEqual(frame.count, 1024)
+        XCTAssertEqual(Array(frame[0..<4]), [0x7F, 0xFE, 0x80, 0x01], "a big-endian core's sync word")
+        XCTAssertEqual((Int(frame[4]) << 8 | Int(frame[5])) >> 2 & 0x7F, 15, "16 blocks: 512 samples")
+        XCTAssertEqual(((Int(frame[5]) << 16 | Int(frame[6]) << 8 | Int(frame[7])) >> 4 & 0x3FFF) + 1, 1024, "FSIZE")
+        XCTAssertEqual(Int(frame[8] >> 2) & 0x0F, 13, "48 kHz")
+
+        let burst = [UInt8](QuietBursts.loop(.encodedSilence, for: .dts))
+        XCTAssertEqual(burst.count, 2048 * IEC61937Packer.bytesPerFrame, "type IV's period for 512 samples on the carrier")
+        // Type 17, subtype 2 (2,048 frames); the length rounded so its low nibble reads 8.
+        XCTAssertEqual(Array(burst[0..<8]), [0x72, 0xF8, 0x1F, 0x4E, 0x11, 0x02, 0x18, 0x04])
+        let payload: [UInt8] = [0x01, 0, 0, 0, 0, 0, 0, 0, 0xFE, 0xFE, 0x04, 0x00] + frame
+        for i in stride(from: 0, to: payload.count, by: 2) {
+            XCTAssertEqual(burst[8 + i], payload[i + 1])
+            XCTAssertEqual(burst[8 + i + 1], payload[i])
+        }
+        XCTAssertTrue(burst[(8 + payload.count)...].allSatisfy { $0 == 0 })
+
+        // FFmpeg's own decoder gives it back as exact silence.
+        let codec = try XCTUnwrap(avcodec_find_decoder(AV_CODEC_ID_DTS))
+        var context = avcodec_alloc_context3(codec)
+        defer { avcodec_free_context(&context) }
+        XCTAssertEqual(avcodec_open2(context, codec, nil), 0)
+        var packet = av_packet_alloc()
+        defer { av_packet_free(&packet) }
+        XCTAssertEqual(av_new_packet(packet, Int32(frame.count)), 0)
+        packet!.pointee.data.update(from: frame, count: frame.count)
+        XCTAssertEqual(avcodec_send_packet(context, packet), 0)
+        var decoded = av_frame_alloc()
+        defer { av_frame_free(&decoded) }
+        XCTAssertEqual(avcodec_receive_frame(context, decoded), 0)
+        let out = try XCTUnwrap(decoded)
+        XCTAssertEqual(out.pointee.nb_samples, 512)
+        XCTAssertEqual(out.pointee.ch_layout.nb_channels, 6)
+        var loudest: Float = 0
+        for channel in 0..<6 {
+            let samples = UnsafeRawPointer(out.pointee.extended_data[channel]!).assumingMemoryBound(to: Float.self)
+            for i in 0..<Int(out.pointee.nb_samples) { loudest = max(loudest, abs(samples[i])) }
+        }
+        XCTAssertEqual(loudest, 0)
+    }
+
+    func testEachFormatsOwnLeadInIsEncodedSilenceBeforeDTSAndPauseBurstsBeforeTheRest() {
+        XCTAssertEqual(PassthroughLeadIn.byFormat.quiet(for: .dts), .encodedSilence)
+        for format in [PassthroughFormat.dolbyDigital, .dolbyDigitalPlus, .trueHD] {
+            XCTAssertEqual(PassthroughLeadIn.byFormat.quiet(for: format), .pauseBursts, "what was heard clean before \(format)")
+        }
+        for format in PassthroughFormat.allCases {
+            XCTAssertEqual(PassthroughLeadIn.pauseBursts.quiet(for: format), .pauseBursts)
+            XCTAssertEqual(PassthroughLeadIn.encodedSilence.quiet(for: format), .encodedSilence)
+        }
+    }
+
     /// An output that says what it was asked to play.
     private final class FakeQuietOutput: QuietOutput {
         var played: [Data] = []
@@ -445,17 +501,17 @@ final class IEC61937PackerTests: XCTestCase {
         let carrier = PassthroughCarrier(session: session, quietOutput: output)
         let film = ObjectIdentifier(output)
         carrier.leadInBursts = .pauseBursts
-        XCTAssertFalse(carrier.startLeadIn(.load), "never on a carrier not held")
+        XCTAssertFalse(carrier.startLeadIn(.load, format: .dolbyDigitalPlus), "never on a carrier not held")
         XCTAssertEqual(carrier.hold(), .held)
         carrier.leadInBursts = nil
-        XCTAssertFalse(carrier.startLeadIn(.load), "none chosen: none plays")
+        XCTAssertFalse(carrier.startLeadIn(.load, format: .dolbyDigitalPlus), "none chosen: none plays")
         XCTAssertTrue(output.played.isEmpty)
         carrier.leadInBursts = .pauseBursts
         carrier.rendering(film, true, what: "a film")
         XCTAssertFalse(carrier.startLeadIn(.paused), "never while the engine's sound renders")
         carrier.rendering(film, false, what: "a film")
-        XCTAssertTrue(carrier.startLeadIn(.load))
-        XCTAssertEqual(output.played, [QuietBursts.loop(.pauseBursts)])
+        XCTAssertTrue(carrier.startLeadIn(.load, format: .dolbyDigitalPlus))
+        XCTAssertEqual(output.played, [QuietBursts.loop(.pauseBursts, for: .dolbyDigitalPlus)])
         XCTAssertTrue(carrier.startLeadIn(.paused))
         XCTAssertEqual(output.played.count, 1, "one already playing carries on untouched")
         XCTAssertEqual(carrier.leadInPlaying?.cause, .paused, "and takes the new cause")
@@ -468,8 +524,8 @@ final class IEC61937PackerTests: XCTestCase {
         carrier.leadInBursts = .encodedSilence
         XCTAssertEqual(carrier.hold(), .held)
 
-        XCTAssertTrue(carrier.startLeadIn(.load))
-        XCTAssertEqual(output.played.last, QuietBursts.loop(.encodedSilence))
+        XCTAssertTrue(carrier.startLeadIn(.load, format: .dolbyDigitalPlus))
+        XCTAssertEqual(output.played.last, QuietBursts.loop(.encodedSilence, for: .dolbyDigitalPlus))
         carrier.giveWay(to: "play", endingOnly: .paused)
         XCTAssertTrue(output.isPlaying, "a play doesn't end a load's: its item isn't ready")
         carrier.giveWay(to: "the item", endingOnly: .load)
@@ -487,13 +543,30 @@ final class IEC61937PackerTests: XCTestCase {
         carrier.rendering(ObjectIdentifier(session), true, what: "Control Center's play")
         XCTAssertFalse(output.isPlaying)
         carrier.rendering(ObjectIdentifier(session), false, what: "Control Center's play")
-        XCTAssertTrue(carrier.startLeadIn(.load))
+        XCTAssertTrue(carrier.startLeadIn(.load, format: .dolbyDigitalPlus))
         carrier.endLeadIn("the title stopped")
         XCTAssertFalse(output.isPlaying)
-        XCTAssertTrue(carrier.startLeadIn(.load))
+        XCTAssertFalse(carrier.startLeadIn(.paused), "a stopped title has no track to lead into")
+        XCTAssertTrue(carrier.startLeadIn(.load, format: .dolbyDigitalPlus))
         carrier.release()
         XCTAssertFalse(output.isPlaying, "given back, the carrier plays nothing")
         XCTAssertNil(carrier.leadInPlaying)
+    }
+
+    func testADTSTitlesLeadInIsMadeForDTSAtItsLoadAndItsPauses() {
+        let output = FakeQuietOutput()
+        let carrier = PassthroughCarrier(session: FakeSession(), quietOutput: output)
+        carrier.leadInBursts = .byFormat
+        XCTAssertEqual(carrier.hold(), .held)
+        XCTAssertTrue(carrier.startLeadIn(.load, format: .dts))
+        XCTAssertEqual(output.played.last, QuietBursts.loop(.encodedSilence, for: .dts))
+        carrier.giveWay(to: "the item", endingOnly: .load)
+        XCTAssertTrue(carrier.startLeadIn(.paused))
+        XCTAssertEqual(output.played.last, QuietBursts.loop(.encodedSilence, for: .dts), "a pause's is the load's format's")
+        carrier.endLeadIn("the title stopped")
+        carrier.leadInBursts = .pauseBursts
+        XCTAssertTrue(carrier.startLeadIn(.load, format: .dts))
+        XCTAssertEqual(output.played.last, QuietBursts.loop(.pauseBursts, for: .dts), "pause bursts at DTS's period")
     }
 
     func testACarrierRefusedOnAskingAgainStopsTheLeadIn() {
@@ -502,7 +575,7 @@ final class IEC61937PackerTests: XCTestCase {
         let carrier = PassthroughCarrier(session: session, quietOutput: output)
         carrier.leadInBursts = .pauseBursts
         XCTAssertEqual(carrier.hold(), .held)
-        XCTAssertTrue(carrier.startLeadIn(.load))
+        XCTAssertTrue(carrier.startLeadIn(.load, format: .dts))
         session.wrapsInMAT = true
         XCTAssertEqual(carrier.hold(), .refused(.outputWrapsInDolbyMAT))
         XCTAssertFalse(output.isPlaying, "bursts on an output that wraps everything in MAT are noise")
