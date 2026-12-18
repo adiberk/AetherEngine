@@ -23,6 +23,7 @@ final class BurstLineTests: XCTestCase {
         let numbers: [Data: Int]
         /// Carrier frames a packet lasts.
         let frames: Int64
+        let silence: SilentFrames.Silence
 
         init(_ clip: String, as format: PassthroughFormat, numberedFrom first: Int = 0, times: Int = 24) throws {
             let source = try PassthroughClip.packets(PassthroughClip.url("\(clip).mka"))
@@ -44,6 +45,7 @@ final class BurstLineTests: XCTestCase {
             self.packets = packets
             self.numbers = numbers
             self.frames = frames
+            silence = try XCTUnwrap(SilentFrames.silence(for: format, like: packets[0]), clip)
         }
 
         /// Packets from the `k`-th on, each placed on the film's clock by its number.
@@ -57,9 +59,6 @@ final class BurstLineTests: XCTestCase {
             Int64(number) * frames
         }
 
-        var silence: SilentFrames.Silence {
-            SilentFrames.silence(for: format, like: packets[0])
-        }
     }
 
     private static let dolbyPlus = { try! Track("passthrough-eac3", as: .dolbyDigitalPlus) }()
@@ -392,7 +391,7 @@ final class BurstLineTests: XCTestCase {
         }
         let sync = try XCTUnwrap(units.firstIndex(where: isMajorSync))
         let trueHD = Array(units[sync...])
-        let silence = SilentFrames.silence(for: .trueHD, like: trueHD[0])
+        let silence = try XCTUnwrap(SilentFrames.silence(for: .trueHD, like: trueHD[0]))
         XCTAssertEqual(silence.layout, .surround51)
 
         var stream = Stream(track.silence)

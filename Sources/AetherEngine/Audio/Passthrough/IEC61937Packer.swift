@@ -151,7 +151,7 @@ struct IEC61937Packer {
     // MARK: - DTS type IV (data type 17)
 
     /// The core's sampling frequencies by SFREQ.
-    private static let dtsRates = [0, 8000, 16000, 32000, 0, 0, 11025, 22050, 44100, 0, 0, 12000, 24000, 48000, 96000, 192000]
+    static let dtsRates = [0, 8000, 16000, 32000, 0, 0, 11025, 22050, 44100, 0, 0, 12000, 24000, 48000, 96000, 192000]
     private static let dtsStartCode: [UInt8] = [0x01, 0, 0, 0, 0, 0, 0, 0, 0xFE, 0xFE]
     /// Seconds an overflowing frame sends the core alone for, before the whole frame is tried again.
     static let dtsCoreOnlySeconds = 60
