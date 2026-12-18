@@ -118,8 +118,11 @@ enum QuietBursts {
         var packer = IEC61937Packer(format: format)
         guard format == .trueHD else { return frame.withUnsafeBytes { packer.pack($0).bursts.first! } }
         var units = SilentTrueHD(loop: frame, timing: 0)
-        while true {
+        // The first MAT frame is finished by the first unit (laid with no room before it) and a frame's
+        // room of units after it, the last spilling past its end.
+        for _ in 0...(MATFramer.frameBytes / MATFramer.roomOnTheCarrier + 1) {
             if let burst = units.nextUnit().withUnsafeBytes({ packer.pack($0).bursts.first }) { return burst }
         }
+        preconditionFailure("TrueHD's silent units filled no MAT frame")
     }
 }
