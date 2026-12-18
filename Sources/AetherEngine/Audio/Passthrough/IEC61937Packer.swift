@@ -35,7 +35,8 @@ struct IEC61937Packer {
     static let carrierRate = 192_000
     /// Two channels of 16 bits.
     static let bytesPerFrame = 4
-    private static let headerBytes = 8
+    /// Pa, Pb, the data type and the payload's length.
+    static let preambleBytes = 8
 
     let format: PassthroughFormat
     /// The bytes of room a TrueHD access unit gets (`MATFramer`).
@@ -90,8 +91,8 @@ struct IEC61937Packer {
     // MARK: - The burst
 
     static func burst(dataType: UInt16, lengthCode: UInt16, payload: UnsafeRawBufferPointer, period: Int) -> Data? {
-        let padding = (period - headerBytes - payload.count) & ~1
-        guard period - headerBytes - payload.count >= 0 else { return nil }
+        let padding = (period - preambleBytes - payload.count) & ~1
+        guard period - preambleBytes - payload.count >= 0 else { return nil }
         var out = Data(capacity: period)
         for word in [0xF872, 0x4E1F, dataType, lengthCode] as [UInt16] {
             out.append(UInt8(truncatingIfNeeded: word))
@@ -171,7 +172,7 @@ struct IEC61937Packer {
         let period = periodFrames * Self.bytesPerFrame
 
         var size = frame.count
-        if Self.dtsStartCode.count + 2 + size > period - Self.headerBytes {
+        if Self.dtsStartCode.count + 2 + size > period - Self.preambleBytes {
             dtsCoreOnlyLeft = sampleRate * Self.dtsCoreOnlySeconds / samples
         }
         if dtsCoreOnlyLeft > 0 {
