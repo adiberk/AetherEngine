@@ -126,7 +126,7 @@ struct AudioDeliveryDeriveTests {
     @Test("the case set is pinned")
     func caseSetIsPinned() {
         #expect(AudioDelivery.allCases == [.none, .noAudioInSource, .streamCopy,
-                                           .bridged, .decoded, .droppedNoPipeline, .playerManaged])
+                                           .bridged, .decoded, .passthrough, .droppedNoPipeline, .playerManaged])
     }
 
     /// Raw values are API (the `PlaybackErrorKind` rule): they ride analytics buckets unchanged.
@@ -137,6 +137,7 @@ struct AudioDeliveryDeriveTests {
         #expect(AudioDelivery.streamCopy.rawValue == "streamCopy")
         #expect(AudioDelivery.bridged.rawValue == "bridged")
         #expect(AudioDelivery.decoded.rawValue == "decoded")
+        #expect(AudioDelivery.passthrough.rawValue == "passthrough")
         #expect(AudioDelivery.droppedNoPipeline.rawValue == "droppedNoPipeline")
         #expect(AudioDelivery.playerManaged.rawValue == "playerManaged")
     }
