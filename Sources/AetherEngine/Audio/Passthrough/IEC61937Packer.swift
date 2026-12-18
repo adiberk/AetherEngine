@@ -191,7 +191,8 @@ struct IEC61937Packer {
 
     // MARK: - TrueHD in MAT (data type 22)
 
-    private static func matBurst(_ frame: Data) -> Data {
+    /// A MAT frame in its burst (data type 22), padded to its period.
+    static func matBurst(_ frame: Data) -> Data {
         frame.withUnsafeBytes { bytes in
             burst(dataType: 22, lengthCode: UInt16(MATFramer.frameBytes), payload: bytes, period: MATFramer.burstBytes)!
         }

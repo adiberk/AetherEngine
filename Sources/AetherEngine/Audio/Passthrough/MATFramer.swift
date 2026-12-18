@@ -54,6 +54,8 @@ struct MATFramer {
     private var previousTiming: Int?
     private var previousSize = 0
     private var debt = 0
+    /// The next unit is laid one unit after the last, whatever its timing says (`follows()`).
+    private var nextFollows = false
     /// Bytes of a unit split across two packets.
     private var partial: [UInt8] = []
 
@@ -72,7 +74,15 @@ struct MATFramer {
         previousTiming = nil
         previousSize = 0
         debt = 0
+        nextFollows = false
         partial.removeAll()
+    }
+
+    /// The next unit laid follows the last one directly, whatever its own timing field says: where a
+    /// track's units go on after units of another run (its silence, `SilentTrueHD`), so the join is
+    /// laid as two units in a row and never read as padding or a jump.
+    mutating func follows() {
+        nextFollows = true
     }
 
     /// The frames `packet` completes. A packet holds one or more whole access units; after a reset
@@ -105,7 +115,8 @@ struct MATFramer {
         let timing = Int(unit[unit.startIndex + 2]) << 8 | Int(unit[unit.startIndex + 3])
         var padding = 0
         if let previous = previousTiming {
-            let due = ((timing - previous) & 0xFFFF) * room / spu
+            let samples = nextFollows ? spu : (timing - previous) & 0xFFFF
+            let due = samples * room / spu
             padding = due - previousSize - debt
             if abs(padding) >= Self.frameBytes / 2 {
                 // A jump in the units' timing (a damaged stretch, a splice), or so far behind that
@@ -156,5 +167,6 @@ struct MATFramer {
         }
         previousSize = total
         previousTiming = timing
+        nextFollows = false
     }
 }
