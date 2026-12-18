@@ -7,37 +7,18 @@ import AetherLibavcodec
 /// `PassthroughClips/` (made by `Scripts/make-passthrough-fixtures.sh`, which keeps FFmpeg's output as
 /// its SHA-256 and size), and the rules the player leans on: TrueHD four times tighter on the carrier,
 /// Dolby Digital at four times its period, DTS's core-only fallback, E-AC-3's grouping, what may be
-/// sent, the clock fed only by what was packed, the carrier held until the host gives it back, and
+/// sent, the clock fed only by what was packed, the carrier held until the host gives it back,
 /// and the lead-in of quiet bursts it plays around a passed-through title.
 final class IEC61937PackerTests: XCTestCase {
 
-    private static let clips = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("PassthroughClips")
-
     /// A committed clip and FFmpeg's packing of it, as its SHA-256 and size. Missing is a failure.
     private func clip(_ name: String, file: StaticString = #filePath, line: UInt = #line) throws -> (source: URL, sha256: String, size: Int) {
-        let source = Self.clips.appendingPathComponent("\(name).mka")
-        let sums = try String(contentsOf: Self.clips.appendingPathComponent("spdif.sha256"), encoding: .utf8)
+        let source = PassthroughClip.url("\(name).mka")
+        let sums = try String(contentsOf: PassthroughClip.url("spdif.sha256"), encoding: .utf8)
         let entry = try XCTUnwrap(sums.split(separator: "\n").map { $0.split(separator: " ") }.first { $0.count == 3 && $0[2] == name },
                                   "\(name) is missing from spdif.sha256", file: file, line: line)
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "\(name).mka is missing", file: file, line: line)
         return (source, String(entry[0]), try XCTUnwrap(Int(entry[1])))
-    }
-
-    /// Every audio packet of `url`.
-    private static func packets(_ url: URL) throws -> [Data] {
-        let demuxer = Demuxer()
-        try demuxer.open(url: url)
-        defer { demuxer.close() }
-        let audio = demuxer.firstAudioStreamIndexByType
-        var out: [Data] = []
-        while let packet = try demuxer.readPacket() {
-            if packet.pointee.stream_index == audio, let data = packet.pointee.data {
-                out.append(Data(bytes: data, count: Int(packet.pointee.size)))
-            }
-            var p: UnsafeMutablePointer<AVPacket>? = packet
-            trackedPacketFree(&p)
-        }
-        return out
     }
 
     private static func pack(_ packets: [Data], as format: PassthroughFormat, room: Int = MATFramer.roomOnTheCarrier) -> [Data] {
@@ -55,7 +36,7 @@ final class IEC61937PackerTests: XCTestCase {
 
     func testDolbyDigitalIsFFmpegsBurstInFourTimesItsPeriod() throws {
         let clip = try clip("passthrough-ac3")
-        let bursts = Self.pack(try Self.packets(clip.source), as: .dolbyDigital)
+        let bursts = Self.pack(try PassthroughClip.packets(clip.source), as: .dolbyDigital)
         XCTAssertFalse(bursts.isEmpty)
         let standard = IEC61937Packer.ac3Period / 4
         var asFFmpegPacks = Data()
@@ -69,17 +50,17 @@ final class IEC61937PackerTests: XCTestCase {
 
     func testDolbyDigitalPlusIsPackedAsFFmpegPacksIt() throws {
         let clip = try clip("passthrough-eac3")
-        assertIsFFmpegs(Self.pack(try Self.packets(clip.source), as: .dolbyDigitalPlus).reduce(Data(), +), clip)
+        assertIsFFmpegs(Self.pack(try PassthroughClip.packets(clip.source), as: .dolbyDigitalPlus).reduce(Data(), +), clip)
     }
 
     func testDTSIsPackedAsFFmpegsTypeIVAt192kHz() throws {
         let clip = try clip("passthrough-dts")
-        assertIsFFmpegs(Self.pack(try Self.packets(clip.source), as: .dts).reduce(Data(), +), clip)
+        assertIsFFmpegs(Self.pack(try PassthroughClip.packets(clip.source), as: .dts).reduce(Data(), +), clip)
     }
 
     func testDTSHDGoesWholeInEachBurstAsFFmpegSendsIt() throws {
         let clip = try clip("passthrough-dtshd")
-        let packets = try Self.packets(clip.source)
+        let packets = try PassthroughClip.packets(clip.source)
         XCTAssertTrue(packets.allSatisfy { $0.count > 2048 && $0.range(of: Data([0x64, 0x58, 0x20, 0x25])) != nil },
                       "each packet carries its extension substream")
         let bursts = Self.pack(packets, as: .dts)
@@ -90,7 +71,7 @@ final class IEC61937PackerTests: XCTestCase {
 
     func testTrueHDAtTheStandardRoomIsPackedAsFFmpegPacksIt() throws {
         let clip = try clip("passthrough-truehd")
-        assertIsFFmpegs(Self.pack(try Self.packets(clip.source), as: .trueHD, room: MATFramer.standardRoom).reduce(Data(), +), clip)
+        assertIsFFmpegs(Self.pack(try PassthroughClip.packets(clip.source), as: .trueHD, room: MATFramer.standardRoom).reduce(Data(), +), clip)
     }
 
     /// Real films' tracks (never committed): every `.mka` in `AETHER_PASSTHROUGH_FILMS`, against
@@ -119,7 +100,7 @@ final class IEC61937PackerTests: XCTestCase {
             try run.run()
             run.waitUntilExit()
             XCTAssertEqual(run.terminationStatus, 0, name)
-            let bursts = Self.pack(try Self.packets(source), as: format, room: MATFramer.standardRoom)
+            let bursts = Self.pack(try PassthroughClip.packets(source), as: format, room: MATFramer.standardRoom)
             let ours = format == .dolbyDigital ? bursts.map { $0.prefix(IEC61937Packer.ac3Period / 4) }.reduce(Data(), +) : bursts.reduce(Data(), +)
             XCTAssertEqual(ours, try Data(contentsOf: reference), name)
             try? FileManager.default.removeItem(at: reference)
@@ -140,23 +121,9 @@ final class IEC61937PackerTests: XCTestCase {
         return frame
     }
 
-    /// The access units of TrueHD packets, each by its own length field.
-    private static func units(_ packets: [Data]) -> [Data] {
-        packets.flatMap { packet -> [Data] in
-            var at = packet.startIndex
-            var out: [Data] = []
-            while at + 4 <= packet.endIndex {
-                let size = ((Int(packet[at]) << 8 | Int(packet[at + 1])) & 0x0FFF) * 2
-                out.append(packet[at..<(at + size)])
-                at += size
-            }
-            return out
-        }
-    }
-
     func testTrueHDOnTheCarrierHoldsFourTimesTheUnitsInOrderWithTheCodesInPlace() throws {
         let clip = try clip("passthrough-truehd")
-        let packets = try Self.packets(clip.source)
+        let packets = try PassthroughClip.packets(clip.source)
         let tight = Self.pack(packets, as: .trueHD)
         // Half a second at 1/1200 s a unit: 600 units, 96 to a frame on the carrier against FFmpeg's 24.
         XCTAssertTrue((6...7).contains(tight.count), "\(tight.count) frames for half a second")
@@ -178,7 +145,7 @@ final class IEC61937PackerTests: XCTestCase {
         // closed (the units after it are still gathering).
         var cursor = 0
         var found = 0
-        for unit in Self.units(packets) {
+        for unit in packets.flatMap(PassthroughClip.units) {
             guard let at = stream[cursor...].firstRange(of: Array(unit))?.lowerBound else { break }
             XCTAssertTrue(stream[cursor..<at].allSatisfy { $0 == 0 }, "unit \(found): only padding before it")
             cursor = at + unit.count
@@ -189,7 +156,7 @@ final class IEC61937PackerTests: XCTestCase {
 
     func testAJumpInTrueHDsTimingIsLaidOnWithoutPadding() throws {
         let clip = try clip("passthrough-truehd")
-        let units = Self.units(try Self.packets(clip.source))
+        let units = try PassthroughClip.packets(clip.source).flatMap(PassthroughClip.units)
         // From unit 300 on, the units say they play 3,000 samples later (a damaged stretch skipped):
         // at the standard room that would be 192,000 bytes of padding, three frames of silence.
         let jumped = units.enumerated().map { k, unit -> Data in
@@ -207,7 +174,7 @@ final class IEC61937PackerTests: XCTestCase {
 
     func testTrueHDBeforeItsFirstMajorSyncIsNotTakenSoItsTimeNeverPlacesABurst() throws {
         let clip = try clip("passthrough-truehd")
-        let units = Self.units(try Self.packets(clip.source))
+        let units = try PassthroughClip.packets(clip.source).flatMap(PassthroughClip.units)
         let firstSync = try XCTUnwrap(units.firstIndex { $0.count > 6 && $0[$0.startIndex + 4] == 0xF8 && $0[$0.startIndex + 5] == 0x72 })
         let nextSync = try XCTUnwrap(units[(firstSync + 1)...].firstIndex { $0.count > 6 && $0[$0.startIndex + 4] == 0xF8 && $0[$0.startIndex + 5] == 0x72 })
         // A seek lands between two major syncs: the packer starts afresh, as `startSegment` does.
@@ -385,92 +352,6 @@ final class IEC61937PackerTests: XCTestCase {
                 XCTAssertEqual([UInt8](loop[start..<start + burst.count]), burst, "\(format) burst at \(start)")
             }
         }
-    }
-
-    func testEncodedSilenceIsAValidSilentDolbyDigitalPlusFrameInItsStandardBurst() throws {
-        let frame = [UInt8](QuietBursts.silentDolbyDigitalPlusFrame)
-        XCTAssertEqual(frame.count, 384)
-        XCTAssertEqual(Array(frame[0..<2]), [0x0B, 0x77], "sync word")
-        XCTAssertEqual((((Int(frame[2]) & 7) << 8 | Int(frame[3])) + 1) * 2, frame.count, "frmsiz")
-        XCTAssertEqual(frame[4] >> 6, 0, "48 kHz")
-        XCTAssertEqual(frame[4] >> 4 & 3, 3, "six audio blocks")
-        XCTAssertEqual(frame[5] >> 3, 16, "E-AC-3")
-
-        let burst = [UInt8](QuietBursts.loop(.encodedSilence, for: .dolbyDigitalPlus))
-        XCTAssertEqual(burst.count, 6144 * IEC61937Packer.bytesPerFrame, "one burst at its standard period")
-        XCTAssertEqual(Array(burst[0..<8]), [0x72, 0xF8, 0x1F, 0x4E, 0x15, 0x00, 0x80, 0x01], "type 21, 384 bytes")
-        for i in stride(from: 0, to: frame.count, by: 2) {
-            XCTAssertEqual(burst[8 + i], frame[i + 1])
-            XCTAssertEqual(burst[8 + i + 1], frame[i])
-        }
-        XCTAssertTrue(burst[(8 + frame.count)...].allSatisfy { $0 == 0 })
-
-        // FFmpeg's own decoder gives the frame back as six channels of 1,536 samples of silence.
-        let codec = try XCTUnwrap(avcodec_find_decoder(AV_CODEC_ID_EAC3))
-        var context = avcodec_alloc_context3(codec)
-        defer { avcodec_free_context(&context) }
-        XCTAssertEqual(avcodec_open2(context, codec, nil), 0)
-        var packet = av_packet_alloc()
-        defer { av_packet_free(&packet) }
-        XCTAssertEqual(av_new_packet(packet, Int32(frame.count)), 0)
-        packet!.pointee.data.update(from: frame, count: frame.count)
-        XCTAssertEqual(avcodec_send_packet(context, packet), 0)
-        var decoded = av_frame_alloc()
-        defer { av_frame_free(&decoded) }
-        XCTAssertEqual(avcodec_receive_frame(context, decoded), 0)
-        let out = try XCTUnwrap(decoded)
-        XCTAssertEqual(out.pointee.nb_samples, 1536)
-        XCTAssertEqual(out.pointee.ch_layout.nb_channels, 6)
-        XCTAssertEqual(AVSampleFormat(rawValue: out.pointee.format), AV_SAMPLE_FMT_FLTP)
-        var loudest: Float = 0
-        for channel in 0..<6 {
-            let samples = UnsafeRawPointer(out.pointee.extended_data[channel]!).assumingMemoryBound(to: Float.self)
-            for i in 0..<Int(out.pointee.nb_samples) { loudest = max(loudest, abs(samples[i])) }
-        }
-        XCTAssertLessThan(loudest, 1e-4, "below -80 dBFS: the decoder's dither at most")
-    }
-
-    func testEncodedSilenceBeforeDTSIsAValidSilentDTSCoreFrameInItsTypeIVBurst() throws {
-        let frame = [UInt8](QuietBursts.silentDTSFrame)
-        XCTAssertEqual(frame.count, 1024)
-        XCTAssertEqual(Array(frame[0..<4]), [0x7F, 0xFE, 0x80, 0x01], "a big-endian core's sync word")
-        XCTAssertEqual((Int(frame[4]) << 8 | Int(frame[5])) >> 2 & 0x7F, 15, "16 blocks: 512 samples")
-        XCTAssertEqual(((Int(frame[5]) << 16 | Int(frame[6]) << 8 | Int(frame[7])) >> 4 & 0x3FFF) + 1, 1024, "FSIZE")
-        XCTAssertEqual(Int(frame[8] >> 2) & 0x0F, 13, "48 kHz")
-
-        let burst = [UInt8](QuietBursts.loop(.encodedSilence, for: .dts))
-        XCTAssertEqual(burst.count, 2048 * IEC61937Packer.bytesPerFrame, "type IV's period for 512 samples on the carrier")
-        // Type 17, subtype 2 (2,048 frames); the length rounded so its low nibble reads 8.
-        XCTAssertEqual(Array(burst[0..<8]), [0x72, 0xF8, 0x1F, 0x4E, 0x11, 0x02, 0x18, 0x04])
-        let payload: [UInt8] = [0x01, 0, 0, 0, 0, 0, 0, 0, 0xFE, 0xFE, 0x04, 0x00] + frame
-        for i in stride(from: 0, to: payload.count, by: 2) {
-            XCTAssertEqual(burst[8 + i], payload[i + 1])
-            XCTAssertEqual(burst[8 + i + 1], payload[i])
-        }
-        XCTAssertTrue(burst[(8 + payload.count)...].allSatisfy { $0 == 0 })
-
-        // FFmpeg's own decoder gives it back as exact silence.
-        let codec = try XCTUnwrap(avcodec_find_decoder(AV_CODEC_ID_DTS))
-        var context = avcodec_alloc_context3(codec)
-        defer { avcodec_free_context(&context) }
-        XCTAssertEqual(avcodec_open2(context, codec, nil), 0)
-        var packet = av_packet_alloc()
-        defer { av_packet_free(&packet) }
-        XCTAssertEqual(av_new_packet(packet, Int32(frame.count)), 0)
-        packet!.pointee.data.update(from: frame, count: frame.count)
-        XCTAssertEqual(avcodec_send_packet(context, packet), 0)
-        var decoded = av_frame_alloc()
-        defer { av_frame_free(&decoded) }
-        XCTAssertEqual(avcodec_receive_frame(context, decoded), 0)
-        let out = try XCTUnwrap(decoded)
-        XCTAssertEqual(out.pointee.nb_samples, 512)
-        XCTAssertEqual(out.pointee.ch_layout.nb_channels, 6)
-        var loudest: Float = 0
-        for channel in 0..<6 {
-            let samples = UnsafeRawPointer(out.pointee.extended_data[channel]!).assumingMemoryBound(to: Float.self)
-            for i in 0..<Int(out.pointee.nb_samples) { loudest = max(loudest, abs(samples[i])) }
-        }
-        XCTAssertEqual(loudest, 0)
     }
 
     /// An output that says what it was asked to play, and plays out a finish only when told

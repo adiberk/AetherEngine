@@ -13,10 +13,8 @@ public enum PassthroughQuiet: String, Sendable, Hashable, CaseIterable {
     /// IEC 61937-1 pause bursts: no audio in them at all. A receiver that still plays them as PCM
     /// plays a constant and a tone of 48 or 64 kHz, nothing anyone hears.
     case pauseBursts
-    /// Silent frames of the track's own kind (DTS before DTS, Dolby Digital Plus before the Dolby
-    /// formats), in the bursts a film's own would ride in: for a receiver that ignores pause bursts. One
-    /// still playing PCM plays these as a buzz (about -17 dBFS for DTS's, -24 for Dolby Digital Plus's):
-    /// the owner's bar did, from the lead-in's start, and then never found the film either (2026-12-17).
+    /// Silent frames of the track's own format (`SilentFrames`, 5.1), in the bursts a film's own would
+    /// ride in: for a receiver that ignores pause bursts. One still playing PCM plays these as a buzz.
     /// Nobody's default.
     case encodedSilence
 }
@@ -56,7 +54,7 @@ enum QuietBursts {
             let burst = pauseBurst(periodFrames: period)
             return Data((0..<(loopFrames / period)).flatMap { _ in burst })
         case .encodedSilence:
-            return format == .dts ? dtsSilenceBurst : dolbyDigitalPlusSilenceBurst
+            return encodedSilence(for: format)
         }
     }
 
@@ -110,58 +108,18 @@ enum QuietBursts {
         return out
     }
 
-    // MARK: - Encoded silence: DTS (IEC 61937-5, data type 17)
+    // MARK: - Encoded silence
 
-    /// One DTS core frame of silence: 48 kHz, 16 blocks (512 samples), 5.1, 768 kb/s, 1,024 bytes,
-    /// big-endian. Made once by FFmpeg 9.0.2's `dca` encoder from `anullsrc=r=48000:cl=5.1` (`-strict -2
-    /// -b:a 768k -f dts`, its lowest rate; the fourth frame, every frame after the first two being the
-    /// same); FFmpeg's own decoder gives it back as exact zeros. The encoder's output for no input: no
-    /// one's sound, and nothing of FFmpeg's code.
-    static let silentDTSFrame = Data(base64Encoded: """
-        f/6AAfw8P/J14AU4AAnve97///+AAAA22ySSAAH/gAADbbbbbbbbbYAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAA\
-        AAD3uuuXXXvezM2ZuqcAAAHvddcuuve9mZszdU4AAAPe665dde97MzZm6pwAAAe911y66972ZmzN1TgAAA97rrl1173szNmb\
-        qnAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAECBAgQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAgQIEAAAAAAAAAAAAAAAAAA\
-        AAAAAAAAAAAAAAQIECBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAECBAgQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAgQIEAA\
-        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACkkkkkkkkiIiIiIiIiIgAAAAAAAAAAIiIiIiIiIiIkkkkkkkkkkkkVVVVV\
-        VVVVVWqqqqqAAAAAAAAAAAAAAAAAAAAAJJJJJJJJIiIiIiIiIiIAAAAAAAAAACIiIiIiIiIiJJJJJJJJJJJJFVVVVVVVVVVq\
-        qqqqgAAAAAAAAAAAAAAAAAAAACSSSSSSSSIiIiIiIiIiAAAAAAAAAAAiIiIiIiIiIiSSSSSSSSSSSRVVVVVVVVVVaqqqqoAA\
-        AAAAAAAAAAAAAAAAAAAkkkkkkkkiIiIiIiIiIgAAAAAAAAAAIiIiIiIiIiIkkkkkkkkkkkkVVVVVVVVVVWqqqqqAAAAAAAAA\
-        AAAAAAAAAAAAJJJJJJJJIiIiIiIiIiIAAAAAAAAAACIiIiIiIiIiJJJJJJJJJJJJFVVVVVVVVVVqqqqqgAAAAAAAAAAAAAAA\
-        AAAAACSSSSSSSSIiIiIiIiIiAAAAAAAAAAAiIiIiIiIiIiSSSSSSSSSSSRVVVVVVVVVVaqqqqoAAAAAAAAAAAAAAAAAAAAAk\
-        kkkkkkkiIiIiIiIiIgAAAAAAAAAAIiIiIiIiIiIkkkkkkkkkkkkVVVVVVVVVVWqqqqqAAAAAAAAAAAAAAAAAAAAAJJJJJJJJ\
-        IiIiIiIiIiIAAAAAAAAAACIiIiIiIiIiJJJJJJJJJJJJFVVVVVVVVVVqqqqqgAAAAAAAAAAAAAAAAAAAACSSSSSSSSIiIiIi\
-        IiIiAAAAAAAAAAAiIiIiIiIiIiSSSSSSSSSSSRVVVVVVVVVVaqqqqoAAAAAAAAAAAAAAAAAAAAAkkkkkkkkiIiIiIiIiIgAA\
-        AAAAAAAAIiIiIiIiIiIkkkkkkkkkkkkVVVVVVVVVVWqqqqqAAAAAAAAAAAAAAAAAAAAAP//AAAAAAAAAAAAAAAAAAAAAAAAA\
-        AAAAAAAAAAAAAAAAAAAAAA==
-        """, options: .ignoreUnknownCharacters)!
-
-    /// The silent DTS frame in the type IV burst a film's own DTS rides in (2,048 carrier frames for 512
-    /// samples at 48 kHz), packed as a film's frames are.
-    static let dtsSilenceBurst: Data = {
-        var packer = IEC61937Packer(format: .dts)
-        return silentDTSFrame.withUnsafeBytes { packer.pack($0).bursts.first! }
-    }()
-
-    // MARK: - Encoded silence: Dolby Digital Plus (IEC 61937-3, data type 21)
-
-    /// One Dolby Digital Plus frame of silence: 48 kHz, six audio blocks (1,536 samples, 32 ms), 5.1,
-    /// 96 kb/s, 384 bytes. Made once by FFmpeg 9.0.2's `eac3` encoder from `anullsrc=r=48000:cl=5.1`
-    /// (`-b:a 96k -f eac3`, the fourth frame, every frame after the first two being the same); FFmpeg's
-    /// own decoder gives it back as silence (its dither, below -100 dBFS). It is the encoder's output
-    /// for no input: no one's sound, and nothing of FFmpeg's code.
-    static let silentDolbyDigitalPlusFrame = Data(base64Encoded: """
-        C3cAvz+HwAAgAAAAAgAAAAOwHwAEBAQBAQEAQEBAEBAQBAQEGPnz58+fPnz58+ff86vnz58+fPnz58f86vnz58+fPnz58f86\
-        vnz58+fPnz58f86vnz58+fPnz58f86vnz58+fPnz58f86gAAADa1rWta18AAAbWta1rXwAABta1rWtfAAAG1rWta1r4AAA2t\
-        a1rWvgAADAAAABta1rWta+AAANrWta1r4AAA2ta1rWvgAADa1rWta18AAAbWta1rXwAABgAAAA2ta1rWtfAAAG1rWta18AAA\
-        bWta1rXwAABta1rWta+AAANrWta1r4AAAwAAAAbWta1rWvgAADa1rWta+AAANrWta1r4AAA2ta1rWtfAAAG1rWta18AAAYAA\
-        AANrWta1rXwAABta1rWtfAAAG1rWta18AAAbWta1rWvgAADa1rWta+AAAMAAAAG1rWta1r4AAA2ta1rWvgAADa1rWta+AAAN\
-        rWta1rXwAABta1rWtfAAAGAAAAAAAGiS
-        """, options: .ignoreUnknownCharacters)!
-
-    /// The silent frame in a Dolby Digital Plus burst at its standard period on the carrier (6,144
-    /// frames), packed as a film's own frames are.
-    static let dolbyDigitalPlusSilenceBurst: Data = {
-        var packer = IEC61937Packer(format: .dolbyDigitalPlus)
-        return silentDolbyDigitalPlusFrame.withUnsafeBytes { packer.pack($0).bursts.first! }
-    }()
+    /// The format's 5.1 silence (`SilentFrames`) packed as a film's own frames are: one burst for the
+    /// Dolby formats and DTS; for TrueHD one MAT burst of its silent units, whose stamps step back each
+    /// time the loop comes round.
+    static func encodedSilence(for format: PassthroughFormat) -> Data {
+        let frame = SilentFrames.frame(format, .surround51)
+        var packer = IEC61937Packer(format: format)
+        guard format == .trueHD else { return frame.withUnsafeBytes { packer.pack($0).bursts.first! } }
+        var units = SilentTrueHD(loop: frame, timing: 0)
+        while true {
+            if let burst = units.nextUnit().withUnsafeBytes({ packer.pack($0).bursts.first }) { return burst }
+        }
+    }
 }
