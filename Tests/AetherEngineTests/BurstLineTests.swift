@@ -143,6 +143,23 @@ final class BurstLineTests: XCTestCase {
 
     // MARK: - The transitions
 
+    /// A join of zeros shorter than a silent burst's preamble and payload, after a whole burst, keeps
+    /// the next burst within a period and a half of the last only while a silent burst fills at most
+    /// half its period; every frame of silence the line cuts is held to it, as the packer packs it and
+    /// as the reader reads it.
+    func testEverySilentBurstFillsAtMostHalfItsPeriod() {
+        for format in [PassthroughFormat.dolbyDigital, .dolbyDigitalPlus, .dts] {
+            for layout in [SilentFrames.Layout.stereo, .surround51] {
+                var packer = IEC61937Packer(format: format)
+                let burst = SilentFrames.frame(format, layout).withUnsafeBytes { packer.pack($0).bursts[0] }
+                let filled = IEC61937Packer.filledBytes(burst)
+                XCTAssertLessThanOrEqual(filled * 2, burst.count, "\(format) \(layout)")
+                let read = BurstReader(burst).bursts[0]
+                XCTAssertLessThanOrEqual(IEC61937Packer.preambleBytes + read.payload.count, filled, "\(format) \(layout): the payload inside what the packer says")
+            }
+        }
+    }
+
     /// A load: the stream opens with the track's silence, and the track starts on its anchor, wherever
     /// that falls in a silent burst (cut short after its payload, or zeros where there's less room).
     func testALoadOpensWithTheTracksSilenceAndTheTrackStartsOnItsAnchor() throws {

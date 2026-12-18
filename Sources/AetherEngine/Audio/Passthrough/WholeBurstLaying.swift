@@ -4,7 +4,8 @@ import Foundation
 /// burst wherever the track's isn't. A track's burst starts on the very frame its anchor gives it: the
 /// silent burst before it is cut short after its payload, or, where the room is less than that payload,
 /// the burst before is followed by that many frames of zeros (less than half a period, which the
-/// receiver was heard to take).
+/// receiver was heard to take, as long as a silent burst fills no more than half its own period:
+/// `BurstLineTests` holds every frame of `SilentFrames` to it).
 struct WholeBurstLaying: BurstLaying {
     private let silence: Data
     /// The silent burst's preamble and payload, in carrier frames: the shortest it may be cut to.
@@ -18,10 +19,8 @@ struct WholeBurstLaying: BurstLaying {
         var silencePacker = IEC61937Packer(format: silence.format)
         let burst = silence.frame.withUnsafeBytes { silencePacker.pack($0).bursts.first! }
         self.silence = burst
-        let lengthCode = Int(burst[6]) | Int(burst[7]) << 8
-        let payload = silence.format == .dolbyDigital ? lengthCode / 8 : lengthCode
-        let core = IEC61937Packer.preambleBytes + (payload + 1) & ~1
-        silenceCore = Int64((core + IEC61937Packer.bytesPerFrame - 1) / IEC61937Packer.bytesPerFrame)
+        let filled = IEC61937Packer.filledBytes(burst)
+        silenceCore = Int64((filled + IEC61937Packer.bytesPerFrame - 1) / IEC61937Packer.bytesPerFrame)
         packer = IEC61937Packer(format: silence.format)
     }
 

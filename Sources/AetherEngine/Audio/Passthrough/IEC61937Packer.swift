@@ -90,6 +90,15 @@ struct IEC61937Packer {
 
     // MARK: - The burst
 
+    /// The bytes a burst made here fills with its preamble and payload, as its length field says (Dolby
+    /// Digital's in bits): cut after them, its payload is whole.
+    static func filledBytes(_ burst: Data) -> Int {
+        let at = burst.startIndex
+        let lengthCode = Int(burst[at + 6]) | Int(burst[at + 7]) << 8
+        let payload = burst[at + 4] == 1 ? lengthCode / 8 : lengthCode
+        return preambleBytes + ((payload + 1) & ~1)
+    }
+
     static func burst(dataType: UInt16, lengthCode: UInt16, payload: UnsafeRawBufferPointer, period: Int) -> Data? {
         let padding = (period - preambleBytes - payload.count) & ~1
         guard period - preambleBytes - payload.count >= 0 else { return nil }
