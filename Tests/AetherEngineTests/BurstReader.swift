@@ -4,8 +4,9 @@ import Foundation
 /// them: a preamble (Pa, Pb, the data type, the payload's length), the payload, zeros to the next
 /// preamble. It lists the bursts and every break of the rules a receiver was measured to need
 /// (`docs/notes/sound-passthrough-2026-12.md` in HomeTV, "The bar's rules, measured"): a burst's start
-/// never more than a period and a half after the last one's, every payload whole, nothing but zeros
-/// between bursts, no pause bursts, and the carrier starting on a preamble.
+/// never more than a period and a half after the last one's, every payload whole (neither closed inside
+/// nor cut by the next burst's preamble), nothing but zeros between bursts, no pause bursts, and the
+/// carrier starting on a preamble.
 struct BurstReader {
     struct Burst: Equatable {
         /// Carrier frames from the start of what was read.
@@ -28,7 +29,7 @@ struct BurstReader {
         if words[0] != 0x72 || words[1] != 0xF8 { faults.append("frame 0: the carrier doesn't start on a preamble") }
         var at = 0
         while at + 8 <= words.count {
-            guard words[at] == 0x72, words[at + 1] == 0xF8, words[at + 2] == 0x1F, words[at + 3] == 0x4E else {
+            guard Self.isPreamble(words, at) else {
                 if words[at..<(at + Self.bytesPerFrame)].contains(where: { $0 != 0 }) {
                     faults.append("frame \(at / Self.bytesPerFrame): words between bursts that aren't zeros")
                 }
@@ -38,14 +39,22 @@ struct BurstReader {
             let dataType = words[at + 4]
             let info = words[at + 5]
             let lengthCode = Int(words[at + 6]) | Int(words[at + 7]) << 8
-            let length = dataType == 1 ? lengthCode / 8 : lengthCode
+            // Dolby Digital's and a pause's length is in bits, the others' in bytes.
+            let length = dataType == 1 || dataType == 3 ? lengthCode / 8 : lengthCode
+            let padded = (length + 1) & ~1
             let frame = at / Self.bytesPerFrame
             guard let period = Self.period(dataType: dataType, info: info) else {
                 faults.append("frame \(frame): data type \(dataType)\(dataType == 3 ? ", a pause burst" : "")")
-                at += Self.bytesPerFrame
+                at = Self.frameAfter(at + 8 + padded)
                 continue
             }
-            let padded = (length + 1) & ~1
+            // A preamble on a frame inside the payload: the next burst began before this one's payload
+            // ended. It is read from there.
+            if let next = stride(from: at + 8, to: min(at + 8 + padded, words.count), by: Self.bytesPerFrame).first(where: { Self.isPreamble(words, $0) }) {
+                faults.append("frame \(frame): a payload of \(length) bytes cut by a preamble at frame \(next / Self.bytesPerFrame)")
+                at = next
+                continue
+            }
             guard at + 8 + padded <= words.count else {
                 faults.append("frame \(frame): a payload of \(length) bytes cut short at the end")
                 break
@@ -61,7 +70,7 @@ struct BurstReader {
             bursts.append(Burst(start: frame, dataType: dataType, payload: payload.prefix(length), period: period))
             // The rest of the payload's last frame, then on from the next frame.
             at += 8 + padded
-            let aligned = (at + Self.bytesPerFrame - 1) / Self.bytesPerFrame * Self.bytesPerFrame
+            let aligned = Self.frameAfter(at)
             if words[at..<min(aligned, words.count)].contains(where: { $0 != 0 }) {
                 faults.append("frame \(frame): words after its payload that aren't zeros")
             }
@@ -70,6 +79,15 @@ struct BurstReader {
         if let last = bursts.last, words.count / Self.bytesPerFrame - last.start > last.period * 3 / 2 {
             faults.append("the end: \(words.count / Self.bytesPerFrame - last.start) frames after the last burst's start")
         }
+    }
+
+    private static func isPreamble(_ words: [UInt8], _ at: Int) -> Bool {
+        at + 4 <= words.count && words[at] == 0x72 && words[at + 1] == 0xF8 && words[at + 2] == 0x1F && words[at + 3] == 0x4E
+    }
+
+    /// The first frame boundary at or after byte `at`.
+    private static func frameAfter(_ at: Int) -> Int {
+        (at + bytesPerFrame - 1) / bytesPerFrame * bytesPerFrame
     }
 
     /// The carrier frames between two bursts' starts that the data type stands for: Dolby Digital in
