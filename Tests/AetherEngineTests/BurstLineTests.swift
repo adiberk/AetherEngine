@@ -381,6 +381,9 @@ final class BurstLineTests: XCTestCase {
     /// TrueHD: one run of access units, Dolby Digital Plus giving way to TrueHD's own silence for its
     /// opening, the track from its anchor, a pause, and play again from the next major sync; read back,
     /// the units are silence then the track's in order, and FFmpeg's decoder takes them as one stream.
+    /// Each unit is stamped as a Matroska file stamps it, to the millisecond (one truncated rather than
+    /// rounded, a whole unit early): the anchor places the join, and inside the track every unit follows
+    /// the last, none let go.
     func testTrueHDIsOneRunOfUnitsFromItsSilenceToItsTrackAndBack() throws {
         let track = Self.dolbyPlus
         let units = try PassthroughClip.packets(PassthroughClip.url("passthrough-truehd.mka")).flatMap(PassthroughClip.units).map { Data($0) }
@@ -399,7 +402,14 @@ final class BurstLineTests: XCTestCase {
         let changed = stream.line.position
         stream.line.change(to: silence, opening: OpeningSilence.afterAnotherFormat)
         let unit = TrueHDUnitLaying.unitFrames
-        trueHD.enumerated().forEach { stream.line.add(BurstLine.Packet(film: Int64($0.offset) * unit, data: $0.element)) }
+        let millisecond = Int64(IEC61937Packer.carrierRate / 1000)
+        let joined = try XCTUnwrap((240..<trueHD.count).first { isMajorSync(trueHD[$0]) })
+        let truncated = try XCTUnwrap((joined + 1..<trueHD.count).first { Int64($0) * unit % millisecond == unit })
+        for (k, data) in trueHD.enumerated() {
+            let exact = Int64(k) * unit
+            let stamp = k == truncated ? exact / millisecond : (exact + millisecond / 2) / millisecond
+            stream.line.add(BurstLine.Packet(film: stamp * millisecond, data: data))
+        }
         // Anchored a fifth of a second before the opening ends: what falls inside it is let go, and the
         // track starts at its first major sync after.
         stream.line.run(from: BurstLine.Anchor(film: 0, stream: stream.line.trackMayStart - BurstLine.frames(0.2)))
@@ -425,6 +435,9 @@ final class BurstLineTests: XCTestCase {
         }
         let order = read.compactMap { trueHD.firstIndex(of: $0) }
         XCTAssertEqual(order, order.sorted(), "the track's units in order")
+        let runs = order.indices.dropFirst().filter { order[$0] != order[$0 - 1] + 1 }
+        XCTAssertEqual(runs.count, 1, "two runs of the track, one before the pause and one after, none let go: \(runs.map { (order[$0 - 1], order[$0]) })")
+        XCTAssertLessThan(order.first ?? .max, truncated, "the truncated unit inside the first run")
         XCTAssertTrue(order.contains { $0 < resumed } && order.contains { $0 >= resumed }, "the track before the pause and after")
         let decoded = try DecodedSound(.trueHD, read)
         XCTAssertEqual(decoded.samples, read.count * SilentTrueHD.samplesPerUnit, "every unit decoded")

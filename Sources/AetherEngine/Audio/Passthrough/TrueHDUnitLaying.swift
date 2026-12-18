@@ -4,8 +4,11 @@ import Foundation
 /// the anchor places them and silent ones (`SilentTrueHD`) everywhere else, so the MAT frames never
 /// stop and a join is between two units, never two bursts. Silence after the track is stamped to follow
 /// its last unit; the track after silence goes on from one of its own major syncs (a decoder starts
-/// nowhere else) and is laid as the unit after the last (`MATFramer.follows()`). Never heard: no
-/// receiver here decodes TrueHD on this carrier.
+/// nowhere else), placed by the anchor to the nearest unit and laid as the unit after the last
+/// (`MATFramer.follows()`). Inside the track each unit follows the last, whatever its stamp (a file's
+/// are to the millisecond, more than half a unit); the track is left only where its place and the
+/// line's part by more than `PassthroughClock.tolerance`, and joined again as after silence. Never
+/// heard: no receiver here decodes TrueHD on this carrier.
 struct TrueHDUnitLaying: BurstLaying {
     /// Carrier frames an access unit lasts: 1/1200 s.
     static let unitFrames = Int64(IEC61937Packer.carrierRate / 1200)
@@ -54,20 +57,18 @@ struct TrueHDUnitLaying: BurstLaying {
     private mutating func nextUnit(anchor: BurstLine.Anchor?, muted: Bool, trackMayStart: Int64) -> Data {
         let half = Self.unitFrames / 2
         if let anchor {
-            if muted || !inTrack {
-                // A unit whose place has gone by is let go; out of the track, so is any unit before its
-                // next major sync.
-                let earliest = muted ? slot + half : max(slot, trackMayStart) - half
-                while let head = queue.first, anchor.place(head.film) < earliest || !muted && !Self.isMajorSync(head.unit) {
-                    queue.removeFirst()
-                }
+            if inTrack, !muted, let head = queue.first, abs(anchor.place(head.film) - slot) <= PassthroughClock.tolerance {
+                return lay(head.unit)
+            }
+            // A unit whose place has gone by is let go; to join, so is any unit before the next major
+            // sync, which joins on the unit nearest its place.
+            let earliest = muted ? slot + half : max(slot, trackMayStart) - half
+            while let head = queue.first, anchor.place(head.film) < earliest || !muted && !Self.isMajorSync(head.unit) {
+                queue.removeFirst()
             }
             if !muted, let head = queue.first, abs(anchor.place(head.film) - slot) <= half {
-                if !inTrack { framer.follows() }
-                inTrack = true
-                queue.removeFirst()
-                lastTrackTiming = Self.timing(head.unit)
-                return head.unit
+                framer.follows()
+                return lay(head.unit)
             }
         }
         if inTrack {
@@ -75,6 +76,13 @@ struct TrueHDUnitLaying: BurstLaying {
             silence.restart(at: lastTrackTiming + SilentTrueHD.samplesPerUnit)
         }
         return silence.nextUnit()
+    }
+
+    private mutating func lay(_ unit: Data) -> Data {
+        queue.removeFirst()
+        inTrack = true
+        lastTrackTiming = Self.timing(unit)
+        return unit
     }
 
     private static func isMajorSync(_ unit: Data) -> Bool {
