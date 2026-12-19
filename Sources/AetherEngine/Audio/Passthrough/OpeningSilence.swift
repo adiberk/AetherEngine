@@ -1,7 +1,8 @@
 import Foundation
 
 /// How long a receiver's stream is the track's silence before the track's first burst, by the state the
-/// receiver is in; the stream picks one, `BurstLine` is given it. Each heard on a soundbar with counting
+/// receiver is in; `ReceiverSound` picks one, from what it last sent and when, and nothing else reads
+/// these. Each heard on a soundbar with counting
 /// clips (2026-12-17, HomeTV's `docs/notes/sound-passthrough-2026-12.md`).
 enum OpeningSilence {
     /// The receiver was sent bursts a short while ago (`staysWarmFor`) and is still in its decoder: two

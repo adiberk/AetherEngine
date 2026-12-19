@@ -13,7 +13,12 @@ final class RecordingOutput: ReceiverOutput, @unchecked Sendable {
     private(set) var stopped = false
     /// Where what was handed ended when the clock was started; nil until it is.
     private(set) var endAtStart: Int64?
-    var answer = ReceiverOutputAnswer.taken
+    private var answering = ReceiverOutputAnswer.taken
+    /// What it says to each piece offered.
+    var answer: ReceiverOutputAnswer {
+        get { lock.withLock { answering } }
+        set { lock.withLock { answering = newValue } }
+    }
     /// The renderer's own way before its clock starts: no host time maps to a frame.
     var restsUntilStarted = false
     private var started = false
@@ -34,8 +39,8 @@ final class RecordingOutput: ReceiverOutput, @unchecked Sendable {
     func enqueue(_ words: Data, at frame: Int64) -> ReceiverOutputAnswer {
         lock.withLock {
             offered += 1
-            if answer == .taken { handed.append((frame, words)) }
-            return answer
+            if answering == .taken { handed.append((frame, words)) }
+            return answering
         }
     }
     func onSystemFlush(_ flushed: @escaping @Sendable (Int64) -> Void) { self.flushed = flushed }
