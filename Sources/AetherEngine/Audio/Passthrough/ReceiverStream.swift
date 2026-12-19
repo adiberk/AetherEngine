@@ -8,13 +8,22 @@ protocol ReceiverOutput: AnyObject, Sendable {
     var playedFrame: Int64 { get }
     /// The frame that plays at `hostTime` (the host clock's, as a picture's anchor carries it).
     func frame(atHostTime hostTime: CMTime) -> Int64
-    /// Words to play from `frame` on; false when the output takes nothing more.
-    func enqueue(_ words: Data, at frame: Int64) -> Bool
+    /// Words to play from `frame` on.
+    func enqueue(_ words: Data, at frame: Int64) -> ReceiverOutputAnswer
     /// The system flushed the output by itself: what was handed from the frame it says is gone.
     func onSystemFlush(_ flushed: @escaping @Sendable (Int64) -> Void)
     /// Starts the clock at frame 0, once, with the first lead already handed.
     func start()
     func stop()
+}
+
+/// What an output says to a piece handed to it.
+enum ReceiverOutputAnswer: Equatable, Sendable {
+    case taken
+    /// Not ready for more now; the piece is handed again at the next look.
+    case full
+    /// The output takes nothing ever again, and why.
+    case failed(String)
 }
 
 /// The receiver's one stream while a passed-through title is open (`docs/plans/passthrough-one-stream.md`
@@ -27,15 +36,21 @@ protocol ReceiverOutput: AnyObject, Sendable {
 /// Counts what a listener can't see: the pieces and frames handed over, the looks that found less than
 /// a piece waiting (a starving feed is a hole), and the flushes the system made. The session's own events
 /// (an interruption, the sound off HDMI) are the carrier's, which closes the stream at once
-/// (`closeNow()`).
+/// (`closeNow()`). A failed output closes the stream and is told once (`failed`).
+///
+/// Every call is safe from any thread but the stream's own queue; its callbacks (`failed`, `close`'s
+/// `done`) come on the `callbacks` queue given at `init`, so they may call into it.
 final class ReceiverStream: @unchecked Sendable {
     struct Counters: Equatable, Sendable {
         var pieces = 0
         var frames: Int64 = 0
         /// Looks that found less than a piece waiting ahead of the clock.
         var thin = 0
+        /// Pieces whose time had come before they could be handed (the feed late, the output full,
+        /// the system's flush), let go whole: a hole, never a burst's tail.
+        var late = 0
         var systemFlushes = 0
-        /// Pieces the output refused.
+        /// Pieces the output was not ready for, each counted once however many looks it waits.
         var refused = 0
     }
 
@@ -46,25 +61,34 @@ final class ReceiverStream: @unchecked Sendable {
     static let look: TimeInterval = 0.02
 
     private let queue = DispatchQueue(label: "aether.passthrough.receiver-stream", qos: .userInteractive)
+    private let callbacks: DispatchQueue
+    private let failed: @Sendable (String) -> Void
     private let output: any ReceiverOutput
     private var line: BurstLine
     private let leadFrames = BurstLine.frames(ReceiverStream.lead)
     /// Pieces handed and not yet played, kept to hand again after a flush the system makes.
     private var handed: [BurstLine.Piece] = []
+    /// Pieces owed to the output before the line's next, oldest first: one it was not ready for, or
+    /// what the system flushed.
+    private var owed: [BurstLine.Piece] = []
+    /// Whether the first owed piece was refused already, so it is counted once.
+    private var firstOwedRefused = false
     private var timer: DispatchSourceTimer?
     private var closing: (@Sendable () -> Void)?
     private var closed = false
     private var wasThin = false
-    /// A piece the output refused, handed first at the next look so nothing of the line is lost.
-    private var waiting: BurstLine.Piece?
+    private var wasLate = false
     /// The last piece's length: what a look should find waiting at the least.
     private var pieceFrames: Int64 = 0
     private var counters = Counters()
 
     /// A stream that opens with `pauses` seconds of pause bursts, then `silence` for `opening`
-    /// seconds (`OpeningSilence`), on `output`.
-    init(silence: SilentFrames.Silence, pauses: TimeInterval, opening: TimeInterval, output: any ReceiverOutput) {
+    /// seconds (`OpeningSilence`), on `output`; `failed` is told, on `callbacks`, if the output fails.
+    init(silence: SilentFrames.Silence, pauses: TimeInterval, opening: TimeInterval, output: any ReceiverOutput,
+         callbacks: DispatchQueue, failed: @escaping @Sendable (String) -> Void) {
         self.output = output
+        self.callbacks = callbacks
+        self.failed = failed
         line = BurstLine(silence: silence, pauses: pauses, opening: opening)
         output.onSystemFlush { [weak self] frame in
             guard let self else { return }
@@ -76,9 +100,10 @@ final class ReceiverStream: @unchecked Sendable {
 
     /// Fills the first `lead`, starts the output's clock, then looks every `look` seconds.
     func start() {
-        feed()
-        output.start()
         queue.sync {
+            look()
+            guard !closed else { return }
+            output.start()
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now() + Self.look, repeating: Self.look, leeway: .milliseconds(2))
             timer.setEventHandler { [weak self] in self?.look() }
@@ -106,10 +131,10 @@ final class ReceiverStream: @unchecked Sendable {
     // MARK: - Closing
 
     /// Hands nothing more, and stops the output once everything handed has played, so the stream
-    /// ends on a whole burst; then `done`.
+    /// ends on a whole burst; then `done`, on `callbacks`. Closed already, `done` comes at once.
     func close(_ done: @escaping @Sendable () -> Void) {
         queue.sync {
-            guard !closed else { return done() }
+            guard !closed else { return callbacks.async(execute: done) }
             closing = done
             look()
         }
@@ -128,19 +153,17 @@ final class ReceiverStream: @unchecked Sendable {
     }
 
     /// What has played is let go, and pieces are handed until the output holds `lead` ahead of its
-    /// clock. Closing, nothing is handed, and the output stops once the clock is past the last.
+    /// clock: what is owed first, then the line's next. Closing, nothing is handed, and the output stops
+    /// once the clock is past the last.
     private func look() {
         guard !closed else { return }
         let clock = output.playedFrame
         handed.removeAll { $0.start + $0.frames <= clock }
-        if let closing {
-            if clock >= line.position {
-                finish("on a whole burst")
-                closing()
-            }
+        if closing != nil {
+            if clock >= line.position { finish("on a whole burst") }
             return
         }
-        let ahead = (waiting?.start ?? line.position) - clock
+        let ahead = (owed.first?.start ?? line.position) - clock
         let thin = counters.pieces > 0 && ahead < pieceFrames
         if thin {
             counters.thin += 1
@@ -149,37 +172,82 @@ final class ReceiverStream: @unchecked Sendable {
             }
         }
         wasThin = thin
-        while line.position < clock + leadFrames || waiting != nil {
-            let piece = waiting ?? line.next()
-            guard output.enqueue(piece.bytes, at: piece.start) else {
-                if waiting == nil {
-                    EngineLog.emit("[Passthrough] stream: the output refused the piece at frame \(piece.start)", category: .engine)
+        while !owed.isEmpty || line.position < clock + leadFrames {
+            let wasOwed = !owed.isEmpty
+            let piece = wasOwed ? owed.removeFirst() : line.next()
+            let refusedBefore = wasOwed && firstOwedRefused
+            firstOwedRefused = false
+            guard Self.mayHand(piece, at: clock) else {
+                letGoLate(piece, at: clock)
+                continue
+            }
+            switch output.enqueue(piece.bytes, at: piece.start) {
+            case .taken:
+                wasLate = false
+                handed.append(piece)
+                pieceFrames = piece.frames
+                counters.pieces += 1
+                counters.frames += piece.frames
+            case .full:
+                owed.insert(piece, at: 0)
+                firstOwedRefused = true
+                if !refusedBefore {
+                    counters.refused += 1
+                    EngineLog.emit("[Passthrough] stream: the output was not ready for the piece at frame \(piece.start)",
+                                   category: .engine)
                 }
-                waiting = piece
-                counters.refused += 1
+                return
+            case .failed(let why):
+                fail(why)
                 return
             }
-            waiting = nil
-            handed.append(piece)
-            pieceFrames = piece.frames
-            counters.pieces += 1
-            counters.frames += piece.frames
         }
     }
 
-    /// The system flushed the output from `frame`: the pieces it took that have not begun to play are
-    /// handed again whole; up to the first of them, from the flush or the clock, whichever is later,
-    /// the receiver hears a hole, never the tail of a burst.
+    /// Whether `piece` may still be handed with the output's clock at `clock`: only while the clock has
+    /// not gone into it, since an output plays a late piece from the clock on, and the receiver would
+    /// hear the tail of a burst with no preamble. A piece starting where the clock stands is in time:
+    /// before `start()` the clock rests at 0, where the first piece starts. The one rule for the feed,
+    /// a piece owed, and a flush.
+    private static func mayHand(_ piece: BurstLine.Piece, at clock: Int64) -> Bool {
+        piece.start >= clock
+    }
+
+    private func letGoLate(_ piece: BurstLine.Piece, at clock: Int64) {
+        counters.late += 1
+        if !wasLate {
+            wasLate = true
+            EngineLog.emit("[Passthrough] stream late: the piece at frame \(piece.start) let go whole at frame \(clock)",
+                           category: .engine)
+        }
+    }
+
+    /// The system flushed the output from `frame`: what it took is owed again, whole pieces only, and
+    /// the next look hands what is still in time and lets go, as late, what the clock has reached.
+    ///
+    /// Not known, and not heard: a look between the system's flush and this notice has handed the
+    /// line's next pieces after the flush, and they are owed again here, so the output is handed them
+    /// twice, the second time behind pieces of a later time. What the renderer plays then is unknown;
+    /// the device proof is where it shows, as `systemFlushes` beside what the receiver did.
     private func systemFlushed(from frame: Int64) {
         guard !closed else { return }
         counters.systemFlushes += 1
-        let from = max(frame, output.playedFrame)
-        let again = handed.filter { $0.start >= from }
+        let again = handed.filter { $0.start >= frame }
+        handed.removeAll { $0.start >= frame }
+        owed = again + owed
+        firstOwedRefused = false
         EngineLog.emit("[Passthrough] stream: the system flushed the output from frame \(frame) (#\(counters.systemFlushes)); "
-                       + "a hole to frame \(again.first?.start ?? from), \(again.count) pieces handed again", category: .engine)
-        for piece in again where !output.enqueue(piece.bytes, at: piece.start) {
-            counters.refused += 1
-        }
+                       + "\(again.count) pieces owed again", category: .engine)
+        look()
+    }
+
+    /// The output failed: the stream closes, and the host is told once, so it can play the sound
+    /// another way.
+    private func fail(_ why: String) {
+        guard !closed else { return }
+        EngineLog.emit("[Passthrough] stream: the output failed: \(why)", category: .engine)
+        finish("as its output failed")
+        callbacks.async { [failed] in failed(why) }
     }
 
     private func finish(_ how: String) {
@@ -188,9 +256,13 @@ final class ReceiverStream: @unchecked Sendable {
         timer?.cancel()
         timer = nil
         output.stop()
+        if let closing {
+            self.closing = nil
+            callbacks.async(execute: closing)
+        }
         EngineLog.emit("[Passthrough] stream closed \(how): \(counters.pieces) pieces, \(counters.frames) frames, "
-                       + "\(counters.thin) thin, \(counters.systemFlushes) flushed by the system, \(counters.refused) refused",
-                       category: .engine)
+                       + "\(counters.thin) thin, \(counters.late) late, \(counters.systemFlushes) flushed by the system, "
+                       + "\(counters.refused) refused", category: .engine)
     }
 }
 
@@ -200,8 +272,6 @@ final class RendererOutput: ReceiverOutput, @unchecked Sendable {
     private let renderer = AVSampleBufferAudioRenderer()
     private let synchronizer = AVSampleBufferRenderSynchronizer()
     private var flushObserver: NSObjectProtocol?
-
-    private var failureLogged = false
 
     init() {
         renderer.allowedAudioSpatializationFormats = []
@@ -218,16 +288,16 @@ final class RendererOutput: ReceiverOutput, @unchecked Sendable {
         Self.frames(CMSyncConvertTime(hostTime, from: CMClockGetHostTimeClock(), to: synchronizer.timebase))
     }
 
-    func enqueue(_ words: Data, at frame: Int64) -> Bool {
-        if renderer.status == .failed, !failureLogged {
-            failureLogged = true
-            EngineLog.emit("[Passthrough] stream: the renderer failed: \(renderer.error.map { "\($0)" } ?? "no error given")",
-                           category: .engine)
+    func enqueue(_ words: Data, at frame: Int64) -> ReceiverOutputAnswer {
+        if renderer.status == .failed {
+            return .failed(renderer.error.map { "\($0)" } ?? "the renderer failed, no error given")
         }
-        guard renderer.status != .failed, renderer.isReadyForMoreMediaData,
-              let buffer = CarrierSamples.buffer(words, at: frame) else { return false }
+        guard renderer.isReadyForMoreMediaData else { return .full }
+        guard let buffer = CarrierSamples.buffer(words, at: frame) else {
+            return .failed("no sample buffer could be made for the carrier")
+        }
         renderer.enqueue(buffer)
-        return true
+        return .taken
     }
 
     func onSystemFlush(_ flushed: @escaping @Sendable (Int64) -> Void) {
