@@ -88,7 +88,8 @@ final class SilentFramesTests: XCTestCase {
 
     /// A track at a rate there is no frame of gets no silence: silence at another rate was never heard,
     /// and TrueHD's units count their time in the track's samples. A DTS track at 96 kHz by its
-    /// parameters carries a 48 kHz core, which its bursts are timed by, and gets the core's silence.
+    /// parameters carries a 48 kHz core, which its bursts are timed by, and gets the core's silence (a
+    /// DTS track at a rate that doesn't pack never reaches the silence: the verdict asks `packs` first).
     func testATrackAtARateThereIsNoFrameOfGetsNoSilence() {
         for format in [PassthroughFormat.dolbyDigital, .dolbyDigitalPlus, .dts, .trueHD] {
             XCTAssertNotNil(SilentFrames.silence(for: format, sampleRate: 48_000, channels: 6), "\(format) at 48 kHz")
@@ -97,7 +98,6 @@ final class SilentFramesTests: XCTestCase {
         XCTAssertNil(SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 24_000, channels: 6))
         XCTAssertNil(SilentFrames.silence(for: .trueHD, sampleRate: 96_000, channels: 6))
         XCTAssertNil(SilentFrames.silence(for: .trueHD, sampleRate: 44_100, channels: 6))
-        XCTAssertNil(SilentFrames.silence(for: .dts, sampleRate: 44_100, channels: 6))
         XCTAssertEqual(SilentFrames.silence(for: .dts, sampleRate: 96_000, channels: 6)?.frame, SilentFrames.dts51)
     }
 }

@@ -6,60 +6,16 @@ import CoreMedia
 /// kept with the frame it was handed for, and a flush made as the system would make one. Nothing waits
 /// on a real duration; each look is the feed's own (`feed()`), as its timer would make it.
 final class ReceiverStreamTests: XCTestCase {
-    private final class Recorder: ReceiverOutput, @unchecked Sendable {
-        private let lock = NSLock()
-        private var clock: Int64 = 0
-        private var handed: [(frame: Int64, words: Data)] = []
-        private var flushed: (@Sendable (Int64) -> Void)?
-        private(set) var stopped = false
-        /// Where what was handed ended when the clock was started; nil until it is.
-        private(set) var endAtStart: Int64?
-        var answer = ReceiverOutputAnswer.taken
-        /// The renderer's own way before its clock starts: no host time maps to a frame.
-        var restsUntilStarted = false
-        private var started = false
-        /// How many pieces were offered, taken or not.
-        private(set) var offered = 0
-
-        var playedFrame: Int64 { lock.withLock { clock } }
-        func play(to frame: Int64) { lock.withLock { clock = frame } }
-        /// Host time maps to the stream's frames one to one from host time zero.
-        func frame(atHostTime hostTime: CMTime) -> Int64? {
-            if restsUntilStarted, !lock.withLock({ started }) { return nil }
-            return Carrier.frames(hostTime)
-        }
-        func enqueue(_ words: Data, at frame: Int64) -> ReceiverOutputAnswer {
-            lock.withLock {
-                offered += 1
-                if answer == .taken { handed.append((frame, words)) }
-                return answer
-            }
-        }
-        func onSystemFlush(_ flushed: @escaping @Sendable (Int64) -> Void) { self.flushed = flushed }
-        func flush(from frame: Int64) { flushed?(frame) }
-        func start() {
-            endAtStart = end
-            lock.withLock { started = true }
-        }
-        func stop() { lock.withLock { stopped = true } }
-
-        var pieces: [(frame: Int64, words: Data)] { lock.withLock { handed } }
-        /// Where what was handed ends.
-        var end: Int64 { pieces.last.map { $0.frame + Int64($0.words.count / Carrier.bytesPerFrame) } ?? 0 }
-        /// The words in the order handed, each piece where its frame says.
-        var carrier: Data { pieces.reduce(into: Data()) { $0 += $1.words } }
-    }
-
     private static let silence = SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 48_000, channels: 6)!
     private static let lead = Carrier.frames(ReceiverStream.lead)
     private static let period = Int64(6144)
 
-    /// What the stream's failure callback was told, in order.
+    /// What the stream told, in order.
     private final class Told: @unchecked Sendable {
         private let lock = NSLock()
-        private var said: [String] = []
-        func add(_ why: String) { lock.withLock { said.append(why) } }
-        var all: [String] { lock.withLock { said } }
+        private var said: [ReceiverStream.Event] = []
+        func add(_ event: ReceiverStream.Event) { lock.withLock { said.append(event) } }
+        var all: [ReceiverStream.Event] { lock.withLock { said } }
     }
 
     private static let onCallbacks = DispatchSpecificKey<Bool>()
@@ -70,10 +26,10 @@ final class ReceiverStreamTests: XCTestCase {
     }()
     private let told = Told()
 
-    private func stream(on recorder: Recorder, source: any TrackSource = ClipSource()) -> ReceiverStream {
+    private func stream(on recorder: RecordingOutput, source: any TrackSource = ClipSource()) -> ReceiverStream {
         let told = told
         return ReceiverStream(silence: Self.silence, source: source, pauses: 0, opening: OpeningSilence.warm, output: recorder,
-                              callbacks: callbacks, failed: { told.add($0) })
+                              callbacks: callbacks, tell: { told.add($0) })
     }
 
     /// The Dolby Digital Plus clip, a packet a period.
@@ -89,7 +45,7 @@ final class ReceiverStreamTests: XCTestCase {
 
     /// Each look hands pieces end to end until the output holds `lead` ahead of its clock, no more.
     func testTheFeedKeepsTheLeadAheadOfItsClockWithPiecesEndToEnd() {
-        let recorder = Recorder()
+        let recorder = RecordingOutput()
         let stream = stream(on: recorder)
         for clock in stride(from: Int64(0), through: 200_000, by: 9_000) {
             recorder.play(to: clock)
@@ -108,7 +64,7 @@ final class ReceiverStreamTests: XCTestCase {
 
     /// The output's clock starts only once the first lead is handed, so the first burst is never late.
     func testTheClockStartsOnceTheFirstLeadIsHanded() {
-        let recorder = Recorder()
+        let recorder = RecordingOutput()
         let stream = stream(on: recorder)
         stream.start()
         defer { stream.closeNow() }
@@ -118,7 +74,7 @@ final class ReceiverStreamTests: XCTestCase {
     /// A run's anchor is given in host time; the track's first burst is handed for the stream frame that
     /// time plays at.
     func testARunsHostTimeIsPlacedOnTheStreamsClock() throws {
-        let recorder = Recorder()
+        let recorder = RecordingOutput()
         let stream = stream(on: recorder, source: try Self.track())
         let at = CMTime(seconds: OpeningSilence.warm + 0.5, preferredTimescale: CMTimeScale(Carrier.rate))
         stream.run(film: .zero, atHostTime: at)
@@ -135,7 +91,7 @@ final class ReceiverStreamTests: XCTestCase {
 
     /// A run said before the clock starts is placed as it starts, never against a clock at rest.
     func testARunBeforeTheClockStartsIsPlacedOnceItRuns() throws {
-        let recorder = Recorder()
+        let recorder = RecordingOutput()
         recorder.restsUntilStarted = true
         let stream = stream(on: recorder, source: try Self.track())
         let at = CMTime(seconds: OpeningSilence.warm + 0.5, preferredTimescale: CMTimeScale(Carrier.rate))
@@ -152,9 +108,55 @@ final class ReceiverStreamTests: XCTestCase {
         XCTAssertEqual(Int64(first.start), Carrier.frames(at))
     }
 
+    /// The stream says the host time from which the track may start, and once that its opening is
+    /// over, as its clock reaches it.
+    func testTheStreamSaysWhenTheTrackMayStartAndOnceThatTheOpeningIsOver() {
+        let recorder = RecordingOutput()
+        let stream = stream(on: recorder)
+        let opening = Carrier.frames(OpeningSilence.warm)
+        XCTAssertEqual(stream.trackMayStart, Carrier.time(opening))
+        for clock in stride(from: Int64(0), to: opening, by: 9_000) {
+            recorder.play(to: clock)
+            stream.feed()
+        }
+        callbacksRan()
+        XCTAssertEqual(told.all, [], "not before the opening's end")
+        for clock in [opening, opening + 9_000, opening + 18_000] {
+            recorder.play(to: clock)
+            stream.feed()
+        }
+        callbacksRan()
+        XCTAssertEqual(told.all, [.openingOver], "once")
+    }
+
+    /// A run said before the opening's end: the track joins where the opening ends, and what of it the
+    /// opening covers is counted, never lost unsaid.
+    func testARunInsideTheOpeningIsCounted() throws {
+        let recorder = RecordingOutput()
+        let stream = stream(on: recorder, source: try Self.track())
+        stream.run(film: .zero, atHostTime: CMTime(seconds: 1, preferredTimescale: CMTimeScale(Carrier.rate)))
+        XCTAssertEqual(stream.counted.insideOpening, Carrier.frames(OpeningSilence.warm) - Carrier.frames(1.0))
+    }
+
+    /// The track's source running out where it should play is told once, however long it lasts.
+    func testADrySourceIsToldOnce() throws {
+        let recorder = RecordingOutput()
+        let packets = try PassthroughClip.packets(PassthroughClip.url("passthrough-eac3.mka")).prefix(8)
+        let stream = stream(on: recorder, source: ClipSource(packets.enumerated().map { (Int64($0.offset) * Self.period, $0.element) }))
+        let opening = Carrier.frames(OpeningSilence.warm)
+        stream.run(film: .zero, atHostTime: Carrier.time(opening))
+        for clock in stride(from: Int64(0), through: opening + Carrier.frames(1.0), by: 9_000) {
+            recorder.play(to: clock)
+            stream.feed()
+        }
+        callbacksRan()
+        XCTAssertEqual(told.all.filter { $0 == .dry }, [.dry])
+        XCTAssertGreaterThan(stream.counted.dry, 1)
+    }
+
     /// A look that finds less than a piece waiting is counted once, however long it lasts.
     func testAStarvedFeedIsCountedThin() {
-        let recorder = Recorder()
+        let recorder = RecordingOutput()
         let stream = stream(on: recorder)
         stream.feed()
         recorder.play(to: recorder.end + Self.period)
@@ -167,7 +169,7 @@ final class ReceiverStreamTests: XCTestCase {
     /// The system's own flush: the pieces it took that have not begun to play are handed again whole,
     /// and it's counted; one the clock is already inside is a hole, never a burst's tail.
     func testWhatTheSystemFlushedIsHandedAgainWholeFromTheClock() {
-        let recorder = Recorder()
+        let recorder = RecordingOutput()
         let stream = stream(on: recorder)
         stream.feed()
         let before = recorder.pieces
@@ -188,7 +190,7 @@ final class ReceiverStreamTests: XCTestCase {
     /// Closing hands nothing more and stops the output only once everything handed has played: the
     /// stream ends on a whole burst.
     func testClosingStopsOnceEverythingHandedHasPlayed() {
-        let recorder = Recorder()
+        let recorder = RecordingOutput()
         let stream = stream(on: recorder)
         recorder.play(to: 5000)
         stream.feed()
@@ -209,7 +211,7 @@ final class ReceiverStreamTests: XCTestCase {
 
     /// `done` comes on the callbacks queue, never the stream's own, so it may call into the stream.
     func testDoneMayCallIntoTheStream() {
-        let recorder = Recorder()
+        let recorder = RecordingOutput()
         let stream = stream(on: recorder)
         stream.feed()
         let done = expectation(description: "closed")
@@ -229,7 +231,7 @@ final class ReceiverStreamTests: XCTestCase {
     /// whole and counted, never handed for the output to play from the clock on, and the feed goes on
     /// with a whole burst.
     func testALatePieceIsLetGoWholeNeverHandedInPart() throws {
-        let recorder = Recorder()
+        let recorder = RecordingOutput()
         let stream = stream(on: recorder)
         stream.feed()
         let before = recorder.pieces.count
@@ -248,7 +250,7 @@ final class ReceiverStreamTests: XCTestCase {
     /// The output fails: the stream stops it, tells the host once on the callbacks queue, and hands
     /// nothing more.
     func testAFailedOutputClosesTheStreamAndIsToldOnce() {
-        let recorder = Recorder()
+        let recorder = RecordingOutput()
         let stream = stream(on: recorder)
         stream.feed()
         recorder.answer = .failed("gone")
@@ -256,14 +258,14 @@ final class ReceiverStreamTests: XCTestCase {
         stream.feed()
         stream.feed()
         callbacksRan()
-        XCTAssertEqual(told.all, ["gone"])
+        XCTAssertEqual(told.all, [.failed("gone")])
         XCTAssertTrue(recorder.stopped)
         XCTAssertEqual(recorder.offered, stream.counted.pieces + 1, "nothing offered after the failure")
     }
 
     /// The output taken from the receiver (the carrier's word): stopped at once, nothing handed after.
     func testClosingNowStopsAtOnce() {
-        let recorder = Recorder()
+        let recorder = RecordingOutput()
         let stream = stream(on: recorder)
         stream.feed()
         let handed = recorder.pieces.count
@@ -277,7 +279,7 @@ final class ReceiverStreamTests: XCTestCase {
     /// A piece the output is not ready for is counted once and handed first at the next look that
     /// finds it ready: nothing of the line is lost to it.
     func testAPieceTheOutputRefusesIsCountedOnceAndHandedNext() {
-        let recorder = Recorder()
+        let recorder = RecordingOutput()
         recorder.answer = .full
         let stream = stream(on: recorder)
         stream.feed()
@@ -292,7 +294,7 @@ final class ReceiverStreamTests: XCTestCase {
 
     /// A refused piece whose time comes while it waits is let go whole, like any late one.
     func testARefusedPieceWhoseTimeCameIsLetGoWhole() {
-        let recorder = Recorder()
+        let recorder = RecordingOutput()
         recorder.answer = .full
         let stream = stream(on: recorder)
         stream.feed()
@@ -306,7 +308,7 @@ final class ReceiverStreamTests: XCTestCase {
 
     /// A piece the output was not ready for while the flushed ones were handed again is owed, not lost.
     func testAFlushedPieceTheOutputRefusesIsOwedNotLost() {
-        let recorder = Recorder()
+        let recorder = RecordingOutput()
         let stream = stream(on: recorder)
         stream.feed()
         let before = recorder.pieces

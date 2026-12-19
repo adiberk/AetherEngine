@@ -36,12 +36,11 @@ enum SilentFrames {
     /// parameters say: stereo for two channels, 5.1 for every other layout (it stands in where there is no
     /// frame of the track's own: 7.1 Dolby Digital Plus, which the encoder can't make, mono, 7.1 TrueHD);
     /// none where the rate its bursts are timed by isn't `rate`. A DTS track's bursts are timed by its
-    /// core, which the parameters don't give: every DTS track that packs (48 or 96 kHz by its parameters:
-    /// DTS 96/24 and DTS-HD at 96 kHz carry a 48 kHz core) takes the 48 kHz core's silence, the one DTS
-    /// frame there is.
+    /// core, which the parameters don't give: every DTS track that packs (48 or 96 kHz by its parameters,
+    /// `PassthroughFormat.packs`, asked first: DTS 96/24 and DTS-HD at 96 kHz carry a 48 kHz core) takes
+    /// the 48 kHz core's silence, the one DTS frame there is.
     static func silence(for format: PassthroughFormat, sampleRate: Int, channels: Int) -> Silence? {
-        let timedBy = format == .dts && format.packs(sampleRate: Int32(sampleRate), profile: 0) ? rate : sampleRate
-        guard timedBy == rate else {
+        guard format == .dts || sampleRate == rate else {
             EngineLog.emit("[Passthrough] no silent \(format.rawValue) frame at this track's rate (\(sampleRate)): only \(rate) Hz",
                            category: .session)
             return nil

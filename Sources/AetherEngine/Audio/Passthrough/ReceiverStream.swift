@@ -9,6 +9,8 @@ protocol ReceiverOutput: AnyObject, Sendable {
     /// The frame that plays at `hostTime` (the host clock's, as a picture's anchor carries it); nil
     /// until `start()`, while the clock rests and no host time maps to a frame.
     func frame(atHostTime hostTime: CMTime) -> Int64?
+    /// The host time `frame` plays at; nil until `start()`.
+    func hostTime(atFrame frame: Int64) -> CMTime?
     /// Words to play from `frame` on.
     func enqueue(_ words: Data, at frame: Int64) -> ReceiverOutputAnswer
     /// The system flushed the output by itself: what was handed from the frame it says is gone.
@@ -34,15 +36,30 @@ enum ReceiverOutputAnswer: Equatable, Sendable {
 /// words (run, hold, mute, another track or silence) go to the line through it; a run's anchor is given in host time and placed on the stream's
 /// clock here, once that clock runs. After a close they change nothing.
 ///
+/// It says when the track may start (`trackMayStart`, a host time) and, once, that the opening is over;
+/// a run said before then is laid from where the opening ends, and what of the track that leaves out is
+/// counted and logged, never lost unsaid.
+///
 /// Counts what a listener can't see: the pieces and frames handed over, the looks that found less than
 /// a piece waiting (a starving feed is a hole), the flushes the system made, and the pieces laid as
 /// silence because the track's source had nothing where it should have played (dry). The session's own events
-/// (an interruption, the sound off HDMI) are the carrier's, which closes the stream at once
-/// (`closeNow()`). A failed output closes the stream and is told once (`failed`).
+/// (an interruption, the sound off HDMI) are its owner's (`ReceiverSound`), which closes it at once
+/// (`closeNow()`). A failed output closes the stream and is told once.
 ///
-/// Every call is safe from any thread but the stream's own queue; its callbacks (`failed`, `close`'s
-/// `done`) come on the `callbacks` queue given at `init`, so they may call into it.
+/// Every call is safe from any thread but the stream's own queue; what it tells (`Event`, `close`'s
+/// `done`) comes on the `callbacks` queue given at `init`, so it may call into it.
 final class ReceiverStream: @unchecked Sendable {
+    /// What the stream tells its owner.
+    enum Event: Equatable, Sendable {
+        /// The opening's silence has played to its end: a run said now loses nothing to it. Once an
+        /// opening (again after `change`).
+        case openingOver
+        /// The track should have played and its source had nothing: once a spell.
+        case dry
+        /// The output failed and the stream has closed, and why: once.
+        case failed(String)
+    }
+
     struct Counters: Equatable, Sendable {
         var pieces = 0
         var frames: Int64 = 0
@@ -56,6 +73,8 @@ final class ReceiverStream: @unchecked Sendable {
         var refused = 0
         /// Pieces laid as silence where the track should have played, for want of its packets.
         var dry = 0
+        /// Frames of the track that runs placed inside the opening, laid as silence.
+        var insideOpening: Int64 = 0
     }
 
     /// How far ahead of the clock the feed keeps the output: far enough that a busy app never starves
@@ -66,7 +85,7 @@ final class ReceiverStream: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "aether.passthrough.receiver-stream", qos: .userInteractive)
     private let callbacks: DispatchQueue
-    private let failed: @Sendable (String) -> Void
+    private let tell: @Sendable (Event) -> Void
     private let output: any ReceiverOutput
     private var line: BurstLine
     private let leadFrames = Carrier.frames(ReceiverStream.lead)
@@ -83,6 +102,7 @@ final class ReceiverStream: @unchecked Sendable {
     private var wasThin = false
     private var wasLate = false
     private var wasDry = false
+    private var openingOverTold = false
     /// The last piece's length: what a look should find waiting at the least.
     private var pieceFrames: Int64 = 0
     private var counters = Counters()
@@ -91,13 +111,13 @@ final class ReceiverStream: @unchecked Sendable {
     private var unplacedRun: (film: Int64, hostTime: CMTime)?
 
     /// A stream of `source`'s track that opens with `pauses` seconds of pause bursts, then `silence`
-    /// for `opening` seconds (`OpeningSilence`), on `output`; `failed` is told, on `callbacks`, if the
-    /// output fails.
+    /// for `opening` seconds (`OpeningSilence`), on `output`; what it tells goes to `tell`, on
+    /// `callbacks`.
     init(silence: SilentFrames.Silence, source: any TrackSource, pauses: TimeInterval, opening: TimeInterval,
-         output: any ReceiverOutput, callbacks: DispatchQueue, failed: @escaping @Sendable (String) -> Void) {
+         output: any ReceiverOutput, callbacks: DispatchQueue, tell: @escaping @Sendable (Event) -> Void) {
         self.output = output
         self.callbacks = callbacks
-        self.failed = failed
+        self.tell = tell
         line = BurstLine(silence: silence, source: source, pauses: pauses, opening: opening)
         output.onSystemFlush { [weak self] frame in
             guard let self else { return }
@@ -145,7 +165,13 @@ final class ReceiverStream: @unchecked Sendable {
         word {
             $0.unplacedRun = nil
             $0.line.change(to: silence, source: source, opening: opening)
+            $0.openingOverTold = false
         }
+    }
+
+    /// The host time from which a run loses nothing to the opening; nil until the clock runs.
+    var trackMayStart: CMTime? {
+        queue.sync { output.hostTime(atFrame: line.trackMayStart) }
     }
 
     /// The film is at `film` at `hostTime`: placed on the stream's clock now if it runs, else as it starts.
@@ -167,7 +193,11 @@ final class ReceiverStream: @unchecked Sendable {
     private func placeRun() {
         guard let run = unplacedRun, let stream = output.frame(atHostTime: run.hostTime) else { return }
         unplacedRun = nil
-        line.run(from: BurstLine.Anchor(film: run.film, stream: stream))
+        let inside = line.run(from: BurstLine.Anchor(film: run.film, stream: stream))
+        guard inside > 0 else { return }
+        counters.insideOpening += inside
+        EngineLog.emit("[Passthrough] stream: a run placed \(inside * 1000 / Int64(Carrier.rate)) ms of the track inside the opening; "
+                       + "they play as silence, the track joining where the opening ends", category: .engine)
     }
 
     var counted: Counters { queue.sync { counters } }
@@ -205,6 +235,10 @@ final class ReceiverStream: @unchecked Sendable {
         placeRun()
         let clock = output.playedFrame
         handed.removeAll { $0.start + $0.frames <= clock }
+        if !openingOverTold, output.hostTime(atFrame: clock) != nil, clock >= line.trackMayStart {
+            openingOverTold = true
+            callbacks.async { [tell] in tell(.openingOver) }
+        }
         if closing != nil {
             if clock >= line.position { finish("on a whole burst") }
             return
@@ -256,6 +290,7 @@ final class ReceiverStream: @unchecked Sendable {
             counters.dry += 1
             if !wasDry {
                 EngineLog.emit("[Passthrough] stream dry: the track had nothing to lay at frame \(piece.start)", category: .engine)
+                callbacks.async { [tell] in tell(.dry) }
             }
         }
         wasDry = piece.dry
@@ -304,7 +339,7 @@ final class ReceiverStream: @unchecked Sendable {
         guard !closed else { return }
         EngineLog.emit("[Passthrough] stream: the output failed: \(why)", category: .engine)
         finish("as its output failed")
-        callbacks.async { [failed] in failed(why) }
+        callbacks.async { [tell] in tell(.failed(why)) }
     }
 
     private func finish(_ how: String) {
@@ -347,6 +382,11 @@ final class RendererOutput: ReceiverOutput, @unchecked Sendable {
     func frame(atHostTime hostTime: CMTime) -> Int64? {
         guard lock.withLock({ running }) else { return nil }
         return Carrier.frames(CMSyncConvertTime(hostTime, from: CMClockGetHostTimeClock(), to: synchronizer.timebase))
+    }
+
+    func hostTime(atFrame frame: Int64) -> CMTime? {
+        guard lock.withLock({ running }) else { return nil }
+        return CMSyncConvertTime(Carrier.time(frame), from: synchronizer.timebase, to: CMClockGetHostTimeClock())
     }
 
     func enqueue(_ words: Data, at frame: Int64) -> ReceiverOutputAnswer {
