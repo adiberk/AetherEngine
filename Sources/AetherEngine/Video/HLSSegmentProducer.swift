@@ -105,6 +105,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let sourceTimeBase: AVRational
         /// Non-nil routes each packet through bridge.feed and muxes the returned FLAC packets.
         let bridge: (any AudioTranscodingBridge)?
+        /// Non-nil: the track is passed through to the receiver. Its packets ride the audio gate and
+        /// shift like any track's, then go to this store at their place on the film's clock, by the
+        /// segment their time falls in, and the segments carry the picture alone.
+        let passedThrough: TrackPacketStore?
         /// Strip 7/9-byte ADTS header per frame for MPEG-TS AAC stream-copy into fMP4; engine synthesises the ASC.
         let stripAacAdts: Bool
         /// AE#458: the source track's language as ISO 639-2/T, carried into every muxer this config builds
@@ -117,6 +121,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
              inputTimeBase: AVRational,
              sourceTimeBase: AVRational,
              bridge: (any AudioTranscodingBridge)?,
+             passedThrough: TrackPacketStore? = nil,
              stripAacAdts: Bool = false,
              language: String? = nil) {
             self.codecpar = codecpar
@@ -125,6 +130,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             self.inputTimeBase = inputTimeBase
             self.sourceTimeBase = sourceTimeBase
             self.bridge = bridge
+            self.passedThrough = passedThrough
             self.stripAacAdts = stripAacAdts
             self.language = language
         }
@@ -1724,7 +1730,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         }
 
         let audioDesc = audio.map { a -> String in
-            let mode = a.bridge != nil ? "bridge" : "stream-copy"
+            let mode = a.passedThrough != nil ? "passed through" : a.bridge != nil ? "bridge" : "stream-copy"
             let origin: String
             if packedSideAudioClock != nil {
                 origin = " (side demuxer, packed synth clock start=\(packedSideAudioStartPts ?? 0))"
@@ -2374,8 +2380,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
             nalFramingLatch: isAdCreative ? nil : videoConfig.nalFramingLatch,
             stereo: isAdCreative ? nil : videoConfig.stereo
         )
-        let muxerAudio: MP4SegmentMuxer.AudioConfig? = audioConfig.map { a in
-            MP4SegmentMuxer.AudioConfig(codecpar: a.codecpar, timeBase: a.inputTimeBase,
+        let muxerAudio: MP4SegmentMuxer.AudioConfig? = audioConfig.flatMap { a in
+            a.passedThrough != nil ? nil : MP4SegmentMuxer.AudioConfig(codecpar: a.codecpar, timeBase: a.inputTimeBase,
                                         soundSampleEntryOverride: a.bridge?.soundSampleEntryOverride, language: a.language)
         }
 
@@ -2465,7 +2471,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// root cause B). Bounded so a source whose audio never arrives (or arrives absurdly late) gives up and
     /// leaves the host's fallbacks in charge instead of stalling the session on an unbounded read.
     private func scanForAudioMoovPrimeFrame() -> [UInt8]? {
-        guard let audio = audioConfig, audio.bridge == nil, sideAudioDemuxer == nil else { return nil }
+        guard let audio = audioConfig, audio.bridge == nil, audio.passedThrough == nil, sideAudioDemuxer == nil else { return nil }
         // AE#366: a previous producer of this session already looked everywhere it can look. Paying
         // the scan plus the hunt again on every revive attempt buys the same answer for a few hundred
         // MiB of reads, which on a remote source is minutes of black screen before the host is told.
@@ -4848,6 +4854,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 }
 
                 if let audio = audioConfig, isAudioPkt {
+                    if let store = audio.passedThrough {
+                        keepPassedThrough(packet, in: store, audio: audio)
+                        continue
+                    }
                     if let bridge = audio.bridge {
                         let flacPackets: [UnsafeMutablePointer<AVPacket>]
                         do {
@@ -5018,7 +5028,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         }
 
         // AE#847: after the bridge tail, so the fill starts where the delivered audio really ends.
-        if case .eof = exitReason, !isLive, let audio = audioConfig {
+        if case .eof = exitReason, !isLive, let audio = audioConfig, audio.passedThrough == nil {
             padAudioTailToVideoEnd(audio: audio)
         }
 
@@ -5113,6 +5123,17 @@ final class HLSSegmentProducer: @unchecked Sendable {
             EngineLog.emit("[HLSSegmentProducer] AE#847 audio tail padded with \(written) silent \(encoder) frame(s) "
                            + "from \(String(format: "%.3f", span.start))s (\(describe))", category: .session)
         }
+    }
+
+    /// A passed-through packet, already on the output's axis, kept at its place on the film's clock in
+    /// the segment its time falls in (routed as a bridged packet is).
+    private func keepPassedThrough(_ packet: UnsafeMutablePointer<AVPacket>, in store: TrackPacketStore, audio: AudioConfig) {
+        let stamp = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
+        guard stamp != Int64.min, let bytes = packet.pointee.data, packet.pointee.size > 0 else { return }
+        let base = audio.inputTimeBase
+        store.add(Data(bytes: bytes, count: Int(packet.pointee.size)),
+                  film: CMTime(value: stamp * Int64(base.num), timescale: base.den),
+                  segment: bridgedAudioSegmentIndex(packet, audio: audio), epoch: epoch)
     }
 
     private func bridgedAudioSegmentIndex(_ packet: UnsafeMutablePointer<AVPacket>, audio: AudioConfig) -> Int {

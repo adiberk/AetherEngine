@@ -625,6 +625,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
     public internal(set) var audioDelivery: AudioDelivery = .none
     /// Why a track the host asked to pass through was decoded instead, nil when it went out or nothing was asked.
     var audioPassthroughRefusal: AudioPassthroughRefusal?
+    /// The track this session passes through and where its packets are kept, for the host to open the
+    /// receiver's stream on; nil when nothing is passed through.
+    var passedThroughTrack: PassedThroughTrack?
 
     /// AE#923: whether the audio pipeline this session built carries `audioShaping`. Set at the
     /// cascade's exits: true only for a bridge opened with active shaping.

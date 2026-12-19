@@ -133,6 +133,9 @@ final class SegmentCache: @unchecked Sendable {
     /// producer did not record it (live, or an unresolved time base), and callers must treat that
     /// as "no claim" rather than as bad news.
     private var videoReaches: [Int: VideoReach] = [:]
+    /// A passed-through track's packets, kept for as long as each segment is (`TrackPacketStore`): told of
+    /// every adoption, every entry let go and every segment abandoned, under this lock.
+    private var trackPackets: TrackPacketStore?
     /// #369: log-classification threshold: a run wider than this is a discontinuity-scale cut
     /// leap, not a long GOP. (It used to DROP such runs from the counters on the assumption they
     /// were repositions; the field case was a 2^33 wrap folding 312 indices, and dropping it left
@@ -408,6 +411,7 @@ final class SegmentCache: @unchecked Sendable {
             entryBytes[index] = data.count
             _totalBytes += data.count
             if index > _highestStoredIndex { _highestStoredIndex = index }
+            trackPackets?.adopted(index)
         }
         let doomed = pruneOutsideWindow()
         if !doomed.isEmpty { residentSetChanged = true }
@@ -483,6 +487,7 @@ final class SegmentCache: @unchecked Sendable {
             // AE#412: the claim describes THESE bytes, so a re-adoption replaces it, and an
             // adoption that cannot state one must not leave the old epoch's claim standing.
             videoReaches[index] = videoReach
+            trackPackets?.adopted(index)
         }
         let doomed = pruneOutsideWindow()
         if !doomed.isEmpty { residentSetChanged = true }
@@ -515,6 +520,8 @@ final class SegmentCache: @unchecked Sendable {
         entries.removeAll(keepingCapacity: false)
         entryBytes.removeAll(keepingCapacity: false)
         videoReaches.removeAll(keepingCapacity: false)
+        trackPackets?.forgetAll()
+        trackPackets = nil
         initSegment = nil
         initVersions.removeAll(keepingCapacity: false)
         inProgress.removeAll(keepingCapacity: false)
@@ -612,9 +619,7 @@ final class SegmentCache: @unchecked Sendable {
             condition.unlock()
             return
         }
-        entries.removeValue(forKey: index)
-        _totalBytes -= entryBytes.removeValue(forKey: index) ?? 0
-        videoReaches.removeValue(forKey: index)
+        _ = forget(index)
         condition.broadcast()
         condition.unlock()
         EngineLog.emit("[SegmentCache] seg-\(index) vanished from disk; entry dropped (AE#451)",
@@ -668,6 +673,7 @@ final class SegmentCache: @unchecked Sendable {
     func abandonInProgress(index: Int) {
         condition.lock()
         if inProgress.removeValue(forKey: index) != nil { condition.broadcast() }
+        trackPackets?.abandoned(index, held: entries[index] != nil)
         condition.unlock()
     }
 
@@ -762,11 +768,8 @@ final class SegmentCache: @unchecked Sendable {
     func evictBelow(_ cutoff: Int) {
         condition.lock()
         var doomed: [URL] = []
-        for (k, url) in entries where k < cutoff {
-            _totalBytes -= entryBytes[k] ?? byteSize(of: url)
-            entryBytes.removeValue(forKey: k)
-            entries.removeValue(forKey: k)
-            doomed.append(url)
+        for k in entries.keys where k < cutoff {
+            if let url = forget(k) { doomed.append(url) }
         }
         _evictionCount += doomed.count
         condition.unlock()
@@ -1177,10 +1180,7 @@ final class SegmentCache: @unchecked Sendable {
                 let bytes = entryBytes[index] ?? 0
                 if index >= nativeLiveRetentionFloor && bytes <= max(0, limits.retentionBytes - keptBytes) {
                     keptBytes += bytes
-                } else if let url = entries.removeValue(forKey: index) {
-                    _totalBytes -= bytes
-                    entryBytes.removeValue(forKey: index)
-                    videoReaches.removeValue(forKey: index)
+                } else if let url = forget(index) {
                     doomed.append(url)
                 }
             }
@@ -1205,25 +1205,15 @@ final class SegmentCache: @unchecked Sendable {
             for (k, bytes) in extras {
                 if keptBytes + bytes <= retentionBudgetBytes {
                     keptBytes += bytes
-                } else if let url = entries[k] {
-                    _totalBytes -= bytes
-                    entryBytes.removeValue(forKey: k)
-                    entries.removeValue(forKey: k)
-                    videoReaches.removeValue(forKey: k)
+                } else if let url = forget(k) {
                     doomed.append(url)
                 }
             }
             _evictionCount += doomed.count
             return doomed
         }
-        for (k, url) in entries {
-            if k < lo || k > hi {
-                _totalBytes -= entryBytes[k] ?? byteSize(of: url)
-                entryBytes.removeValue(forKey: k)
-                entries.removeValue(forKey: k)
-                videoReaches.removeValue(forKey: k)
-                doomed.append(url)
-            }
+        for k in entries.keys where k < lo || k > hi {
+            if let url = forget(k) { doomed.append(url) }
         }
         _evictionCount += doomed.count
         // Collected under the lock, deleted by the caller AFTER
@@ -1253,6 +1243,24 @@ final class SegmentCache: @unchecked Sendable {
     /// queries the file system when needed; in steady state `store`
     /// + `prune` keep `_totalBytes` accurate via Data.count and this
     /// path is a fallback.
+    /// Everything the cache holds for `index` let go together: the entry, its bytes, its video reach and
+    /// the track's packets in it. Called under the lock on every path an entry leaves by; the file it
+    /// returns is the caller's to delete after unlocking.
+    private func forget(_ index: Int) -> URL? {
+        guard let url = entries.removeValue(forKey: index) else { return nil }
+        _totalBytes -= entryBytes.removeValue(forKey: index) ?? byteSize(of: url)
+        videoReaches.removeValue(forKey: index)
+        trackPackets?.forget(index)
+        return url
+    }
+
+    /// The passed-through track's packets are kept in `store`, segment by segment, from here on.
+    func keepTrackPackets(in store: TrackPacketStore) {
+        condition.lock()
+        if !closed { trackPackets = store }
+        condition.unlock()
+    }
+
     private func byteSize(of url: URL) -> Int {
         let values = try? url.resourceValues(forKeys: [.fileSizeKey])
         return values?.fileSize ?? 0

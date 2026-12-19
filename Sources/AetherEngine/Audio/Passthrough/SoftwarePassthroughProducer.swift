@@ -3,7 +3,7 @@ import CoreMedia
 import AetherLibavformat
 import AetherLibavcodec
 
-/// A passed-through track for the software host: the same bursts as `PassthroughBridge`, handed to
+/// A passed-through track for the software host: its packets packed as IEC 61937 bursts, handed to
 /// `AVSampleBufferAudioRenderer` as two-channel 16-bit PCM at 192 kHz, on the synchronizer the picture
 /// is presented by, so the receiver's sound stays in step with frames the engine still decodes.
 final class SoftwarePassthroughProducer: SoftwareAudioProducing, @unchecked Sendable {

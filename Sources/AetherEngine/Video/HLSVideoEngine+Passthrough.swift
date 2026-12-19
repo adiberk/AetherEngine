@@ -3,12 +3,22 @@ import AetherLibavformat
 import AetherLibavcodec
 import AetherLibavutil
 
+/// A session's passed-through track: what the receiver's stream is opened for, and where it reads.
+struct PassedThroughTrack: Sendable {
+    let track: PassthroughTrack
+    let format: PassthroughFormat
+    let packets: TrackPacketStore
+}
+
 extension HLSVideoEngine {
 
-    /// The passed-through track's producer when the host asked for passthrough (`AudioPassthrough`)
-    /// and the track is one it sends. Nil means "not this route" and the cascade carries on as without
-    /// it, with the reason in `audioPassthroughRefusal` for a format passthrough knows. The carrier is
-    /// never given back here: the host holds it for as long as passthrough is on.
+    /// The producer for a track the host asked to pass through (`AudioPassthrough`) and that the
+    /// receiver's stream sends by the track itself (`AudioPassthrough.trackVerdict`): the segments carry
+    /// the picture alone, and the track's packets go to a store kept beside them, segment by segment
+    /// (`passedThroughTrack`). The carrier is not asked here: the sound's owner asks it when the host
+    /// opens the stream, and a refusal there moves the title to decoded sound. Nil means "not this
+    /// route" and the cascade carries on as without it, with the reason in `audioPassthroughRefusal` for
+    /// a format passthrough knows.
     func buildPassthroughProducerIfAsked(
         audioStream: UnsafeMutablePointer<AVStream>,
         sourceAudioStreamIndex: Int32,
@@ -17,57 +27,49 @@ extension HLSVideoEngine {
         audioLanguage: String?
     ) -> HLSSegmentProducer? {
         audioPassthroughRefusal = nil
-        guard let passthrough = audioPassthrough, !isLiveSession else { return nil }
+        passedThroughTrack = nil
+        guard let passthrough = audioPassthrough, !isLiveSession, let cache else { return nil }
+        let codecpar = audioStream.pointee.codecpar!
+        let track = PassthroughTrack(codecpar.pointee)
         let format: PassthroughFormat
-        switch passthrough.choice(for: audioStream.pointee.codecpar.pointee) {
-        case .sends(let sent): format = sent
+        switch passthrough.trackVerdict(for: track) {
+        case .sends(let sent, _): format = sent
         case .decodes(let reason):
-            audioPassthroughRefusal = reason
-            return nil
-        case .notAFormat:
-            return nil
-        }
-        if case .refused(let reason) = PassthroughCarrier.shared.hold() {
             audioPassthroughRefusal = reason
             EngineLog.emit("[HLSVideoEngine] passthrough of \(sourceCodecLabel) refused (\(reason)); decoding as usual",
                            category: .session)
             return nil
-        }
-        guard let bridge = PassthroughBridge(format: format, srcTimeBase: audioStream.pointee.time_base),
-              let cp = bridge.encoderCodecpar else {
-            audioPassthroughRefusal = .couldNotStart(format)
-            EngineLog.emit("[HLSVideoEngine] passthrough bridge for \(sourceCodecLabel) couldn't be built; decoding as usual",
-                           category: .session)
+        case .notAFormat:
             return nil
         }
-        let cfg = HLSSegmentProducer.AudioConfig(
-            codecpar: cp,
-            timeBase: bridge.encoderTimeBase,
+        let packets = TrackPacketStore()
+        let timeBase = audioStream.pointee.time_base
+        savedAudioConfig = HLSSegmentProducer.AudioConfig(
+            codecpar: UnsafePointer(codecpar),
+            timeBase: timeBase,
             sourceStreamIndex: sourceAudioStreamIndex,
-            inputTimeBase: bridge.encoderTimeBase,
-            sourceTimeBase: audioStream.pointee.time_base,
-            bridge: bridge,
+            inputTimeBase: timeBase,
+            sourceTimeBase: timeBase,
+            bridge: nil,
+            passedThrough: packets,
             language: audioLanguage
         )
-        savedAudioConfig = cfg
-        audioBridge = bridge
+        audioBridge = nil
         do {
             let producer = try makeProducer(baseIndex: initialProducerBaseIndex)
-            audioHLSCodecs = PassthroughBridge.hlsCodecs
+            cache.keepTrackPackets(in: packets)
+            audioHLSCodecs = nil
             audioPipelineDescription = "Passthrough (\(sourceCodecLabel))"
             audioDelivery = .passthrough
-            audioPassthroughRefusal = nil
-            // The receiver hears the lead-in from here until the item is ready to play.
-            PassthroughCarrier.shared.startLeadIn(.load, format: format)
-            EngineLog.emit("[HLSVideoEngine] \(sourceCodecLabel) passed through as IEC 61937 bursts on a "
-                           + "2-channel \(Carrier.rate) Hz carrier", category: .session)
+            passedThroughTrack = PassedThroughTrack(track: track, format: format, packets: packets)
+            EngineLog.emit("[HLSVideoEngine] \(sourceCodecLabel) passed through: the segments carry the picture alone, "
+                           + "the track's packets are kept beside them for the receiver's stream", category: .session)
             return producer
         } catch {
             EngineLog.emit("[HLSVideoEngine] passthrough producer header write failed (\(error)); decoding as usual",
                            category: .session)
             audioPassthroughRefusal = .couldNotStart(format)
             savedAudioConfig = nil
-            audioBridge = nil
             return nil
         }
     }
