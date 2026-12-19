@@ -171,6 +171,13 @@ final class ReceiverSoundTests: XCTestCase {
             (preferredSampleRate, self.sampleRate) = (sampleRate, sampleRate)
             if let channels { (preferredOutputNumberOfChannels, outputNumberOfChannels) = (channels, channels) }
         }
+
+        func activate(multichannel: Bool) throws { supportsMultichannelContent = multichannel }
+
+        func preferChannels(_ count: Int) throws {
+            preferredOutputNumberOfChannels = count
+            if count > 0 { outputNumberOfChannels = count }
+        }
     }
 
     /// The next load decides to decode: the stream kept open ends on a whole burst before the verdict

@@ -16,6 +16,10 @@ protocol CarrierSession: AnyObject {
     var leavesByHDMI: Bool { get }
     /// Multichannel content off, the rate, the session active, the channels: in that order.
     func ask(multichannel: Bool, sampleRate: Double, channels: Int?, activate: Bool) throws
+    /// Multichannel content as asked, then the session active: no rate (the receiver's reset).
+    func activate(multichannel: Bool) throws
+    /// The preferred output channel count, 0 for no preference.
+    func preferChannels(_ count: Int) throws
 }
 
 #if os(iOS) || os(tvOS)
@@ -30,6 +34,15 @@ extension AVAudioSession: CarrierSession {
         try setPreferredSampleRate(sampleRate)
         if activate { try setActive(true) }
         if let channels, channels > 0 { try setPreferredOutputNumberOfChannels(channels) }
+    }
+
+    func activate(multichannel: Bool) throws {
+        try setSupportsMultichannelContent(multichannel)
+        try setActive(true)
+    }
+
+    func preferChannels(_ count: Int) throws {
+        try setPreferredOutputNumberOfChannels(count)
     }
 }
 #endif
@@ -377,9 +390,7 @@ final class PassthroughCarrier: @unchecked Sendable {
         defer { lock.unlock() }
         guard let session else { return .refused(.noAudioSession) }
         let wasHeld = before != nil
-        if !wasHeld {
-            before = (session.preferredSampleRate, session.preferredOutputNumberOfChannels, session.supportsMultichannelContent)
-        }
+        noteBefore(session)
         do {
             try session.ask(multichannel: false, sampleRate: Double(Carrier.rate), channels: Carrier.channels, activate: true)
         } catch {
@@ -405,6 +416,73 @@ final class PassthroughCarrier: @unchecked Sendable {
             return .refused(.notHDMI)
         }
         return hold()
+    }
+
+    // MARK: - The receiver's reset (`ReceiverReset`), whose every write to the session is made here
+
+    /// The reset's steps before its silent Atmos: multichannel content off, the session active, and no
+    /// channel preference, two asked first while the session reads another count (as upstream's
+    /// `settleOnTransportChannels`, then `clearChannelPreference`). What the session had is noted first,
+    /// as a hold notes it, so a release puts it back.
+    func readyForReset() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let session else { return }
+        noteBefore(session)
+        do {
+            try session.activate(multichannel: false)
+        } catch {
+            EngineLog.emit("[Passthrough] receiver reset: the session refused multichannel off or activation: \(error)", category: .engine)
+        }
+        clearChannelPreference(session)
+        let read = session.outputNumberOfChannels
+        if read != Carrier.channels {
+            do {
+                try session.preferChannels(Carrier.channels)
+            } catch {
+                EngineLog.emit("[Passthrough] receiver reset: \(Carrier.channels) channels refused: \(error)", category: .engine)
+            }
+            let asked = session.outputNumberOfChannels
+            clearChannelPreference(session)
+            EngineLog.emit("[Passthrough] receiver reset: the session read \(read) channels, \(asked) with \(Carrier.channels) asked, "
+                           + "\(session.outputNumberOfChannels) with no preference", category: .engine)
+        } else {
+            EngineLog.emit("[Passthrough] receiver reset: the session active, multichannel off, \(read) channels, no preference",
+                           category: .engine)
+        }
+    }
+
+    /// The reset's carrier rate, asked after its silent Atmos and before it settles: the rate alone,
+    /// through the same ask as a hold, so the session's rate has this one writer. The stream's hold then
+    /// asks the same rate again, with its two channels.
+    func askRate() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let session else { return }
+        noteBefore(session)
+        do {
+            try session.ask(multichannel: false, sampleRate: Double(Carrier.rate), channels: nil, activate: false)
+        } catch {
+            EngineLog.emit("[Passthrough] receiver reset: the session refused the carrier's rate: \(error)", category: .engine)
+        }
+        EngineLog.emit("[Passthrough] receiver reset: the carrier's rate asked, \(Int(session.sampleRate)) granted", category: .engine)
+    }
+
+    /// Caller holds `lock`. What the session had before the first write of ours: what a release puts back.
+    private func noteBefore(_ session: any CarrierSession) {
+        guard before == nil else { return }
+        before = (session.preferredSampleRate, session.preferredOutputNumberOfChannels, session.supportsMultichannelContent)
+    }
+
+    /// Caller holds `lock`. No channel preference, if there is one.
+    private func clearChannelPreference(_ session: any CarrierSession) {
+        let now = session.preferredOutputNumberOfChannels
+        guard now != 0 else { return }
+        do {
+            try session.preferChannels(0)
+        } catch {
+            EngineLog.emit("[Passthrough] receiver reset: the channel preference \(now) not cleared: \(error)", category: .engine)
+        }
     }
 
     /// Gives the carrier back, if it is held: the rate, channels and multichannel setting from before.
