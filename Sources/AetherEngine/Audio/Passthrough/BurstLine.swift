@@ -6,6 +6,9 @@ import Foundation
 /// for about three seconds at any burst missing and lost nothing to a burst half a period late or one
 /// after a period cut short with its payload whole; so a join here may do either, and never more.
 ///
+/// From cold a stream opens with pause bursts before its silence (`OpeningSilence.coldPauses`); there
+/// are none anywhere else in it.
+///
 /// Pure: what the track sends and the host's two words go in, bytes come out, one piece at a time, each
 /// starting where the last ended. Time is the stream's own, carrier frames since it opened; the track's
 /// is the film's, carrier frames on the film's clock. No clock, no output, no rate: the carrier's rate
@@ -33,18 +36,28 @@ struct BurstLine {
         var frames: Int64 { Int64(bytes.count / IEC61937Packer.bytesPerFrame) }
     }
 
+    /// A pause burst every this many carrier frames, as heard (the probe's `p4`).
+    static let pauseBurstFrames = 4
+    /// Pause bursts handed out a piece: a Dolby period's worth of frames, as one silent burst would be.
+    private static let pausesAPiece = 1536
+
     /// Where the next piece starts.
     private(set) var position: Int64 = 0
+    /// Where the opening's pause bursts end and the track's silence starts.
+    private let pausesEnd: Int64
     /// The first stream frame a track's burst may start at: the opening silence's end.
     private(set) var trackMayStart: Int64
     private var anchor: Anchor?
     private var muted = false
     private var laying: any BurstLaying
 
-    /// A stream that opens with `silence` for at least `opening` seconds (`OpeningSilence`).
-    init(silence: SilentFrames.Silence, opening: TimeInterval) {
-        trackMayStart = Self.frames(opening)
-        laying = Self.laying(silence, at: 0)
+    /// A stream that opens with `pauses` seconds of pause bursts (`OpeningSilence.coldPauses` from cold,
+    /// else none), then `silence` for at least `opening` seconds (`OpeningSilence`).
+    init(silence: SilentFrames.Silence, pauses: TimeInterval, opening: TimeInterval) {
+        let spacing = Int64(Self.pauseBurstFrames)
+        pausesEnd = Self.frames(pauses) / spacing * spacing
+        trackMayStart = pausesEnd + Self.frames(opening)
+        laying = Self.laying(silence, at: pausesEnd)
     }
 
     static func frames(_ seconds: TimeInterval) -> Int64 {
@@ -80,18 +93,25 @@ struct BurstLine {
     /// Another track, whose silence differs (another format or layout): its silence from the next
     /// piece, held, its track playing no sooner than `opening` seconds from there.
     mutating func change(to silence: SilentFrames.Silence, opening: TimeInterval) {
-        laying = Self.laying(silence, at: position)
+        let from = max(position, pausesEnd)
+        laying = Self.laying(silence, at: from)
         anchor = nil
-        trackMayStart = position + Self.frames(opening)
+        trackMayStart = from + Self.frames(opening)
     }
 
     /// The next piece: a whole burst, a silent burst cut short after its payload so the track's lands
     /// on its place, or the zeros of less than that.
     mutating func next() -> Piece {
-        let bytes = laying.next(at: position, anchor: anchor, muted: muted, trackMayStart: trackMayStart)
+        let bytes = position < pausesEnd ? nextPauses() : laying.next(at: position, anchor: anchor, muted: muted, trackMayStart: trackMayStart)
         let piece = Piece(start: position, bytes: bytes)
         position += piece.frames
         return piece
+    }
+
+    private func nextPauses() -> Data {
+        let count = min(Int(pausesEnd - position) / Self.pauseBurstFrames, Self.pausesAPiece)
+        let burst = IEC61937Packer.pauseBurst(periodFrames: Self.pauseBurstFrames)
+        return Data((0..<count).flatMap { _ in burst })
     }
 
     private static func laying(_ silence: SilentFrames.Silence, at position: Int64) -> any BurstLaying {

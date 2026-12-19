@@ -90,6 +90,23 @@ struct IEC61937Packer {
 
     // MARK: - The burst
 
+    /// Pa, Pb, the data type 3 (pause) with nothing in its other bits, the length 32 bits, then the
+    /// payload: the gap's length in the audio's samples, and a word kept at zero; zeros to the period.
+    /// The gap length is optional and a following pause carries 0; the carrier's gap has no known end,
+    /// so every pause carries 0. Followed from IEC 61937-1's pause data-burst as Kodi's
+    /// `CAEPackIEC61937::PackPause` (xbmc master 385cc675, `xbmc/cores/AudioEngine/Utils/
+    /// AEPackIEC61937.cpp`) lays it out; nothing of Kodi's (GPL) code is taken. At a period of 3 the
+    /// burst is the header and payload alone.
+    static func pauseBurst(periodFrames: Int) -> Data {
+        var out = Data(capacity: periodFrames * IEC61937Packer.bytesPerFrame)
+        for word in [0xF872, 0x4E1F, 3, 32, 0, 0] as [UInt16] {
+            out.append(UInt8(truncatingIfNeeded: word))
+            out.append(UInt8(truncatingIfNeeded: word >> 8))
+        }
+        out.append(Data(count: periodFrames * IEC61937Packer.bytesPerFrame - out.count))
+        return out
+    }
+
     /// The bytes a burst made here fills with its preamble and payload, as its length field says (Dolby
     /// Digital's in bits): cut after them, its payload is whole.
     static func filledBytes(_ burst: Data) -> Int {

@@ -11,8 +11,13 @@ enum OpeningSilence {
     /// the Dolby count behind them.
     static let afterAnotherFormat: TimeInterval = 5
     /// The receiver is back in plain sound: six seconds of silence from cold was 0.8 s short (the
-    /// count came in at "2", after a moment of static); one try.
+    /// count came in at "2", after a moment of static); one try. It follows `coldPauses`.
     static let fromCold: TimeInterval = 8
+    /// From cold, pause bursts come before the silence (one every `BurstLine.pauseBurstFrames`): two
+    /// seconds of them, then eight of Dolby Digital silence, and the count was heard from 1 with no
+    /// static (2026-12-18), where the same silence without them was static, then quiet, then the count
+    /// from 2. Warm, pause bursts were heard to cost seconds, so nothing else in a stream has them.
+    static let coldPauses: TimeInterval = 2
     /// How long since the last burst a receiver still counts as warm: the longest hold heard to come
     /// back as silence, never static (a minute of zeros).
     static let staysWarmFor: TimeInterval = 60

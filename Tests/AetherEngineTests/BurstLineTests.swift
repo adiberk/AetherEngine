@@ -76,8 +76,8 @@ final class BurstLineTests: XCTestCase {
         /// Where each piece handed out ended, in bytes: every place the stream can be closed.
         private(set) var ends: [Int] = []
 
-        init(_ silence: SilentFrames.Silence, opening: TimeInterval = OpeningSilence.warm) {
-            line = BurstLine(silence: silence, opening: opening)
+        init(_ silence: SilentFrames.Silence, pauses: TimeInterval = 0, opening: TimeInterval = OpeningSilence.warm) {
+            line = BurstLine(silence: silence, pauses: pauses, opening: opening)
         }
 
         mutating func play(_ seconds: TimeInterval) {
@@ -193,6 +193,38 @@ final class BurstLineTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(silenceBefore(bursts, from: 0) ?? 0, BurstLine.frames(OpeningSilence.warm), "the opening")
         guard let joined = bursts.compactMap(\.number).first else { return XCTFail("the track after the opening") }
         assertPlaced(bursts, from: joined, by: early, track)
+    }
+
+    /// From cold: pause bursts for their time, then the track's silence for the cold opening, then the
+    /// track on its anchor; the reader takes the pause bursts only before the stream's first burst. For
+    /// TrueHD the same opening, the MAT frames starting where the pause bursts end.
+    func testAColdOpeningIsPauseBurstsThenTheTracksSilence() throws {
+        let track = Self.dolbyPlus
+        var stream = Stream(track.silence, pauses: OpeningSilence.coldPauses, opening: OpeningSilence.fromCold)
+        stream.add(track.from(0))
+        let pausesEnd = BurstLine.frames(OpeningSilence.coldPauses)
+        XCTAssertEqual(stream.line.trackMayStart, pausesEnd + BurstLine.frames(OpeningSilence.fromCold))
+        let anchor = stream.anchor(film: 0, ahead: stream.line.trackMayStart + 500)
+        stream.line.run(from: anchor)
+        stream.play(OpeningSilence.coldPauses + OpeningSilence.fromCold + 1)
+        let reader = BurstReader(stream.carrier)
+        XCTAssertEqual(reader.pauses, Int(pausesEnd) / BurstLine.pauseBurstFrames, "a pause burst every \(BurstLine.pauseBurstFrames) frames")
+        XCTAssertEqual(reader.bursts.first?.start, Int(pausesEnd), "the silence right after the pause bursts")
+        let bursts = read(stream, [track], silences: [track.silence])
+        XCTAssertGreaterThanOrEqual(silenceBefore(bursts, from: pausesEnd) ?? 0, BurstLine.frames(OpeningSilence.fromCold))
+        assertPlaced(bursts, from: 0, by: anchor, track)
+
+        let units = try PassthroughClip.packets(PassthroughClip.url("passthrough-truehd.mka")).flatMap(PassthroughClip.units).map { Data($0) }
+        let sync = try XCTUnwrap(units.firstIndex { $0.count > 8 && $0[$0.startIndex + 4] == 0xF8 && $0[$0.startIndex + 5] == 0x72 })
+        var trueHD = Stream(try XCTUnwrap(SilentFrames.silence(for: .trueHD, like: units[sync])), pauses: OpeningSilence.coldPauses, opening: OpeningSilence.fromCold)
+        trueHD.play(OpeningSilence.coldPauses + 1)
+        let mat = BurstReader(trueHD.carrier)
+        XCTAssertEqual(mat.faults, [])
+        XCTAssertEqual(mat.pauses, Int(pausesEnd) / BurstLine.pauseBurstFrames)
+        XCTAssertEqual(mat.bursts.first?.start, Int(pausesEnd), "TrueHD: the MAT frames right after the pause bursts")
+        XCTAssertTrue(mat.bursts.allSatisfy { $0.dataType == 22 })
+        let decoded = try DecodedSound(.trueHD, mat.units)
+        XCTAssertEqual(decoded.samples, mat.units.count * SilentTrueHD.samplesPerUnit, "TrueHD's silence decoded whole after the pauses")
     }
 
     /// Pause, then play: silence from the next burst, and play goes on from where the sound stopped,
