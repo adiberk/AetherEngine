@@ -81,18 +81,23 @@ final class ReceiverSoundTests: XCTestCase {
         let verdict = await open(sound, Self.dolbyPlus)
         XCTAssertEqual(verdict, .sends(.dolbyDigitalPlus, SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 48_000, channels: 6)!))
         XCTAssertEqual(Self.seconds(sound.trackMayStart), cold, "from cold")
+        XCTAssertEqual(sound.lastOpening, .init(pauses: OpeningSilence.coldPauses, silence: OpeningSilence.fromCold),
+                       "pause bursts only from cold")
         await close(sound)
         kept.pass(30)
         _ = await open(sound, Self.dolbyPlus)
         XCTAssertEqual(Self.seconds(sound.trackMayStart), OpeningSilence.warm, "warm within a minute")
+        XCTAssertEqual(sound.lastOpening, .init(pauses: 0, silence: OpeningSilence.warm))
         await close(sound)
         kept.pass(30)
         _ = await open(sound, Self.dts)
         XCTAssertEqual(Self.seconds(sound.trackMayStart), OpeningSilence.afterAnotherFormat, "after another format")
+        XCTAssertEqual(sound.lastOpening, .init(pauses: 0, silence: OpeningSilence.afterAnotherFormat))
         await close(sound)
         kept.pass(OpeningSilence.staysWarmFor + 1)
         _ = await open(sound, Self.dts)
         XCTAssertEqual(Self.seconds(sound.trackMayStart), cold, "cold past the minute")
+        XCTAssertEqual(sound.lastOpening, .init(pauses: OpeningSilence.coldPauses, silence: OpeningSilence.fromCold))
         await close(sound)
         XCTAssertEqual(kept.outputs.count, 4)
     }
@@ -107,10 +112,67 @@ final class ReceiverSoundTests: XCTestCase {
         _ = await open(sound, Self.dolbyPlus, source: ClipSource())
         XCTAssertEqual(kept.outputs.count, 1, "the same stream")
         XCTAssertEqual(Self.seconds(sound.trackMayStart), first, "no new opening in the same silence")
+        XCTAssertEqual(sound.lastOpening, .init(pauses: 0, silence: 0))
         _ = await open(sound, Self.dts)
         XCTAssertEqual(kept.outputs.count, 1)
         XCTAssertGreaterThanOrEqual(Self.seconds(sound.trackMayStart) ?? 0, OpeningSilence.afterAnotherFormat, "another format's opening")
+        XCTAssertEqual(sound.lastOpening, .init(pauses: 0, silence: OpeningSilence.afterAnotherFormat))
+        let counted = sound.counted
         await close(sound)
+        XCTAssertGreaterThan(counted?.pieces ?? 0, 0)
+        XCTAssertGreaterThanOrEqual(sound.counted?.pieces ?? 0, counted?.pieces ?? 0, "the closed stream's counters still read")
+    }
+
+    /// Two opens at once (a host's words crossing: a rebuild and a load) make one stream, never two
+    /// summed on the output: the second goes on in the first's. A session that holds both opens at the
+    /// HDMI port's read, the verdict's last step, lets them go together, round after round.
+    func testTwoOpensAtOnceMakeOneStream() async {
+        for round in 0 ..< 1000 {
+            let made = Kept()
+            let carrier = PassthroughCarrier(session: MeetingSession())
+            let sound = ReceiverSound(carrier: carrier, makeOutput: { made.make() }, now: { made.clock })
+            let asked = asked
+            async let first = sound.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in }
+            async let second = sound.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in }
+            _ = await (first, second)
+            guard made.outputs.count == 1 else {
+                return XCTFail("round \(round): \(made.outputs.count) streams for two opens at once")
+            }
+            let closing = Task { await sound.close() }
+            playOut(made.outputs[0])
+            await closing.value
+        }
+    }
+
+    /// Grants the carrier, and holds each reader of the HDMI port until a second has come (or a second
+    /// has passed), so two verdicts end together.
+    private final class MeetingSession: CarrierSession, @unchecked Sendable {
+        var preferredSampleRate = 48_000.0
+        var preferredOutputNumberOfChannels = 2
+        var supportsMultichannelContent = false
+        var sampleRate = 48_000.0
+        var outputNumberOfChannels = 2
+        let maximumOutputNumberOfChannels = 8
+        let ioBufferDuration = 0.0213
+        let leavesByHDMI = true
+        private let met = NSCondition()
+        private var readers = 0
+
+        var hdmiPortChannels: Int? {
+            met.lock()
+            readers += 1
+            met.broadcast()
+            let until = Date().addingTimeInterval(1)
+            while readers < 2, met.wait(until: until) {}
+            met.unlock()
+            return 2
+        }
+
+        func ask(multichannel: Bool, sampleRate: Double, channels: Int?, activate: Bool) throws {
+            supportsMultichannelContent = multichannel
+            (preferredSampleRate, self.sampleRate) = (sampleRate, sampleRate)
+            if let channels { (preferredOutputNumberOfChannels, outputNumberOfChannels) = (channels, channels) }
+        }
     }
 
     /// The next load decides to decode: the stream kept open ends on a whole burst before the verdict
