@@ -41,7 +41,7 @@ enum ReceiverSoundHeard: Equatable, Sendable {
     /// The track's source had nothing where the track should have played: silence until it has.
     case dry
     /// The title goes to decoded sound at its place, and why: the carrier refused when asked again
-    /// (the sound left HDMI, the link heard other sound, the output wraps in Dolby MAT), or the stream
+    /// (the sound left HDMI, the output wraps in Dolby MAT or gives another rate), or the stream
     /// failed. The stream is closed already.
     case decodes(AudioPassthroughRefusal)
 }

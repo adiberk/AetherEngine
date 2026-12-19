@@ -125,7 +125,7 @@ final class ReceiverSoundTests: XCTestCase {
 
     /// Two opens at once (a host's words crossing: a rebuild and a load) make one stream, never two
     /// summed on the output: the second goes on in the first's. A session that holds both opens at the
-    /// HDMI port's read, the verdict's last step, lets them go together, round after round.
+    /// route's read, the carrier's first step, lets them go together, round after round.
     func testTwoOpensAtOnceMakeOneStream() async {
         for round in 0 ..< 1000 {
             let made = Kept()
@@ -144,8 +144,8 @@ final class ReceiverSoundTests: XCTestCase {
         }
     }
 
-    /// Grants the carrier, and holds each reader of the HDMI port until a second has come (or a second
-    /// has passed), so two verdicts end together.
+    /// Grants the carrier, and holds each reader of the route until a second has come (or a second has
+    /// passed), so two verdicts end together.
     private final class MeetingSession: CarrierSession, @unchecked Sendable {
         var preferredSampleRate = 48_000.0
         var preferredOutputNumberOfChannels = 2
@@ -154,18 +154,17 @@ final class ReceiverSoundTests: XCTestCase {
         var outputNumberOfChannels = 2
         let maximumOutputNumberOfChannels = 8
         let ioBufferDuration = 0.0213
-        let leavesByHDMI = true
         private let met = NSCondition()
         private var readers = 0
 
-        var hdmiPortChannels: Int? {
+        var leavesByHDMI: Bool {
             met.lock()
             readers += 1
             met.broadcast()
             let until = Date().addingTimeInterval(1)
             while readers < 2, met.wait(until: until) {}
             met.unlock()
-            return 2
+            return true
         }
 
         func ask(multichannel: Bool, sampleRate: Double, channels: Int?, activate: Bool) throws {

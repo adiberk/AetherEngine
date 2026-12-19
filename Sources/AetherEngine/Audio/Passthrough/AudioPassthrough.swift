@@ -21,9 +21,6 @@ public enum AudioPassthroughRefusal: Sendable, Equatable {
     /// The sound doesn't leave by HDMI (AirPlay, AirPods, the TV's speakers by another way, or no
     /// output at all): bursts go nowhere else.
     case notHDMI
-    /// The HDMI port reads more channels than the carrier's two: the state another app's sound left
-    /// the link in, where bursts were static until the Apple TV restarted.
-    case linkHeardOtherSound(portChannels: Int)
     /// The receiver's stream failed while the title played, and why (the output's own words).
     case streamFailed(String)
 }
@@ -94,8 +91,8 @@ enum StreamVerdict: Equatable, Sendable {
 extension AudioPassthrough {
     /// The one verdict for a track on the receiver's stream, asked at every build of its title, the
     /// engine's own rebuilds included: a format the host confirmed, that packs on the carrier and has
-    /// silence of its own, while the sound leaves by HDMI, the HDMI port reads no more than the
-    /// carrier's channels and the session takes the carrier (`PassthroughCarrier.holdForStream()`).
+    /// silence of its own, while the sound leaves by HDMI and the session takes the carrier
+    /// (`PassthroughCarrier.holdForStream()`).
     /// The carrier is asked last, so a track that will decode anyway never writes the session.
     func verdict(for track: PassthroughTrack, carrier: PassthroughCarrier) -> StreamVerdict {
         let format: PassthroughFormat

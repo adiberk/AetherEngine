@@ -49,18 +49,6 @@ final class StreamVerdictTests: XCTestCase {
         XCTAssertFalse(carrier.isHeld)
     }
 
-    /// Rule 3: the HDMI port reading six channels, as it did after another app's sound, though the
-    /// session itself reads the carrier's rate and two channels: refused, and the carrier given back.
-    func testAPortReadingMoreThanTwoChannelsRefusesAndGivesTheCarrierBack() {
-        let session = FakeCarrierSession()
-        session.hdmiPortChannels = 6
-        let carrier = PassthroughCarrier(session: session)
-        XCTAssertEqual(carrier.hold(), .held, "the session alone can't tell the two states apart")
-        XCTAssertEqual(all.verdict(for: track(AV_CODEC_ID_EAC3), carrier: carrier), .decodes(.linkHeardOtherSound(portChannels: 6)))
-        XCTAssertFalse(carrier.isHeld)
-        XCTAssertEqual(session.preferredSampleRate, 48_000, "the rate from before")
-    }
-
     /// The carrier's own refusal (everything wrapped in Dolby MAT) is the track's.
     func testTheCarriersRefusalIsTheTracks() {
         let session = FakeCarrierSession()

@@ -13,8 +13,6 @@ final class FakeCarrierSession: CarrierSession {
     var wrapsInMAT = false
     var asks = 0
     var leavesByHDMI = true
-    /// Two, as the HDMI port read while bursts decoded; six after another app's sound.
-    var hdmiPortChannels: Int? = 2
 
     func ask(multichannel: Bool, sampleRate: Double, channels: Int?, activate: Bool) throws {
         asks += 1
