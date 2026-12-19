@@ -4,7 +4,10 @@ import CoreMedia
 
 /// The stream's output in the tests, in place of the renderer: its clock moved by the test, host time
 /// mapped to its frames one to one from host time zero, every piece handed kept with the frame it was
-/// handed for, and a flush made as the system would make one.
+/// handed for, and a flush made as the system would make one (what was handed from its frame is gone).
+/// What it plays (`carrier`) lays each piece at its own frame, zeros wherever nothing was handed, so a
+/// hole is heard as the receiver would hear it; a piece handed over one still held is listed
+/// (`overlaps`), never silently summed.
 final class RecordingOutput: ReceiverOutput, @unchecked Sendable {
     private let lock = NSLock()
     private var clock: Int64 = 0
@@ -44,7 +47,18 @@ final class RecordingOutput: ReceiverOutput, @unchecked Sendable {
         }
     }
     func onSystemFlush(_ flushed: @escaping @Sendable (Int64) -> Void) { self.flushed = flushed }
-    func flush(from frame: Int64) { flushed?(frame) }
+    /// The system's flush: everything handed from `frame` is gone (a piece it falls inside keeps only
+    /// what comes before it), then the stream is told.
+    func flush(from frame: Int64) {
+        lock.withLock {
+            handed = handed.compactMap { piece in
+                guard piece.frame < frame else { return nil }
+                let keep = Int(frame - piece.frame) * Carrier.bytesPerFrame
+                return keep >= piece.words.count ? piece : (piece.frame, piece.words.prefix(keep))
+            }
+        }
+        flushed?(frame)
+    }
     func start() {
         endAtStart = end
         lock.withLock { started = true }
@@ -53,7 +67,24 @@ final class RecordingOutput: ReceiverOutput, @unchecked Sendable {
 
     var pieces: [(frame: Int64, words: Data)] { lock.withLock { handed } }
     /// Where what was handed ends.
-    var end: Int64 { pieces.last.map { $0.frame + Int64($0.words.count / Carrier.bytesPerFrame) } ?? 0 }
-    /// The words in the order handed, each piece where its frame says.
-    var carrier: Data { pieces.reduce(into: Data()) { $0 += $1.words } }
+    var end: Int64 { pieces.map { $0.frame + Self.frames($0.words) }.max() ?? 0 }
+    /// What the output plays from frame 0: each piece at its own frame, zeros where nothing was handed.
+    var carrier: Data {
+        var laid = Data(count: Int(end) * Carrier.bytesPerFrame)
+        for piece in pieces {
+            let at = Int(piece.frame) * Carrier.bytesPerFrame
+            laid.replaceSubrange(at..<(at + piece.words.count), with: piece.words)
+        }
+        return laid
+    }
+    /// The frames at which a piece was handed over one handed before it and still held.
+    var overlaps: [Int64] {
+        let held = pieces
+        return held.enumerated().compactMap { index, piece in
+            held[..<index].contains { $0.frame < piece.frame + Self.frames(piece.words) && piece.frame < $0.frame + Self.frames($0.words) }
+                ? piece.frame : nil
+        }
+    }
+
+    private static func frames(_ words: Data) -> Int64 { Int64(words.count / Carrier.bytesPerFrame) }
 }

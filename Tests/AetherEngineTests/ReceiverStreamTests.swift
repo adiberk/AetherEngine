@@ -38,6 +38,19 @@ final class ReceiverStreamTests: XCTestCase {
         return ClipSource(packets.enumerated().map { (Int64($0.offset) * period, $0.element) })
     }
 
+    /// The holes in what the output plays, in frames, each where the next burst came more than a period
+    /// after the last one's start (or after the stream's start): asserting there is nothing else wrong
+    /// with it (no burst cut, no overlap, nothing but zeros between bursts), so a hole is only ever
+    /// whole periods missing, never a burst's tail.
+    private static func holes(_ recorder: RecordingOutput) -> [Int64] {
+        let reader = BurstReader(recorder.carrier)
+        let others = reader.faults.filter { !$0.contains("frames after the last burst's start") && !$0.contains("doesn't start on a preamble") }
+        XCTAssertEqual(others, [], "nothing wrong but holes")
+        XCTAssertEqual(recorder.overlaps, [], "nothing handed twice")
+        let starts = [Int64(0) - period] + reader.bursts.map { Int64($0.start) }
+        return zip(starts, starts.dropFirst()).compactMap { $1 - $0 > period ? $1 - $0 - period : nil }
+    }
+
     /// Waits until what the callbacks queue holds now has run: the callbacks a call sent.
     private func callbacksRan() {
         callbacks.sync {}
@@ -57,7 +70,7 @@ final class ReceiverStreamTests: XCTestCase {
         for (last, next) in zip(pieces, pieces.dropFirst()) {
             XCTAssertEqual(next.frame, last.frame + Int64(last.words.count / Carrier.bytesPerFrame), "end to end")
         }
-        XCTAssertEqual(BurstReader(recorder.carrier).faults, [])
+        XCTAssertEqual(Self.holes(recorder), [])
         XCTAssertEqual(stream.counted.thin, 0)
         XCTAssertEqual(stream.counted.pieces, pieces.count)
     }
@@ -167,24 +180,24 @@ final class ReceiverStreamTests: XCTestCase {
     }
 
     /// The system's own flush: the pieces it took that have not begun to play are handed again whole,
-    /// and it's counted; one the clock is already inside is a hole, never a burst's tail.
+    /// and it's counted; those the clock had reached are a hole of whole periods, never a burst's tail.
     func testWhatTheSystemFlushedIsHandedAgainWholeFromTheClock() {
         let recorder = RecordingOutput()
         let stream = stream(on: recorder)
         stream.feed()
         let before = recorder.pieces
-        let flushed = before[1].frame + 100
+        let flushed = before[1].frame
         let clock = before[3].frame + 10
         recorder.play(to: clock)
         recorder.flush(from: flushed)
         XCTAssertEqual(stream.counted.systemFlushes, 1)
         let expected = before.filter { $0.frame >= clock }
-        let again = recorder.pieces.dropFirst(before.count).prefix(expected.count)
+        let again = recorder.pieces.filter { $0.frame >= flushed }.prefix(expected.count)
         XCTAssertFalse(expected.isEmpty)
         XCTAssertEqual(again.map(\.frame), expected.map(\.frame))
         XCTAssertEqual(again.map(\.words), expected.map(\.words))
-        XCTAssertEqual(stream.counted.late, 2, "the two flushed pieces the clock had reached")
-        XCTAssertEqual(BurstReader(recorder.carrier).faults, [])
+        XCTAssertEqual(stream.counted.late, 3, "the three flushed pieces the clock had reached")
+        XCTAssertEqual(Self.holes(recorder), [3 * Self.period], "they are the hole, whole")
     }
 
     /// Closing hands nothing more and stops the output only once everything handed has played: the
@@ -206,7 +219,7 @@ final class ReceiverStreamTests: XCTestCase {
         stream.feed()
         XCTAssertTrue(recorder.stopped)
         wait(for: [done], timeout: 5)
-        XCTAssertEqual(BurstReader(recorder.carrier).faults, [])
+        XCTAssertEqual(Self.holes(recorder), [])
     }
 
     /// `done` comes on the callbacks queue, never the stream's own, so it may call into the stream.
@@ -244,7 +257,7 @@ final class ReceiverStreamTests: XCTestCase {
         XCTAssertTrue(after.allSatisfy { $0.frame >= clock }, "nothing handed starts behind the clock")
         XCTAssertEqual(stream.counted.late, Int((first.frame - end) / Self.period))
         XCTAssertEqual(stream.counted.late, 4)
-        XCTAssertEqual(BurstReader(recorder.carrier).faults, [])
+        XCTAssertEqual(Self.holes(recorder), [4 * Self.period], "the hole the receiver hears: four whole periods")
     }
 
     /// The output fails: the stream stops it, tells the host once on the callbacks queue, and hands
@@ -289,7 +302,7 @@ final class ReceiverStreamTests: XCTestCase {
         recorder.answer = .taken
         stream.feed()
         XCTAssertEqual(recorder.pieces.first?.frame, 0, "the refused piece first")
-        XCTAssertEqual(BurstReader(recorder.carrier).faults, [])
+        XCTAssertEqual(Self.holes(recorder), [])
     }
 
     /// A refused piece whose time comes while it waits is let go whole, like any late one.
@@ -303,7 +316,7 @@ final class ReceiverStreamTests: XCTestCase {
         stream.feed()
         XCTAssertTrue(recorder.pieces.allSatisfy { $0.frame >= Self.period + 10 })
         XCTAssertEqual(stream.counted.late, 2)
-        XCTAssertEqual(BurstReader(recorder.carrier).faults, [])
+        XCTAssertEqual(Self.holes(recorder), [2 * Self.period], "the two let go are the hole at the start")
     }
 
     /// A piece the output was not ready for while the flushed ones were handed again is owed, not lost.
@@ -317,7 +330,7 @@ final class ReceiverStreamTests: XCTestCase {
         stream.feed()
         recorder.answer = .taken
         stream.feed()
-        let again = recorder.pieces.dropFirst(before.count)
+        let again = recorder.pieces.filter { $0.frame >= before[1].frame }
         XCTAssertEqual(Array(again.prefix(before.count - 1).map(\.frame)), before.dropFirst().map(\.frame))
         XCTAssertEqual(stream.counted.late, 0)
     }
