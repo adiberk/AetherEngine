@@ -1,6 +1,5 @@
 import Foundation
 import CoreMedia
-import AudioToolbox
 import AetherLibavformat
 import AetherLibavcodec
 
@@ -9,7 +8,6 @@ import AetherLibavcodec
 /// is presented by, so the receiver's sound stays in step with frames the engine still decodes.
 final class SoftwarePassthroughProducer: SoftwareAudioProducing, @unchecked Sendable {
     let format: PassthroughFormat
-    private let formatDescription: CMAudioFormatDescription
     private let timeBase: AVRational
     private let stream: UnsafeMutablePointer<AVStream>
     private var packer: IEC61937Packer
@@ -21,28 +19,11 @@ final class SoftwarePassthroughProducer: SoftwareAudioProducing, @unchecked Send
     private var closed = false
 
     init?(format: PassthroughFormat, stream: UnsafeMutablePointer<AVStream>) {
-        guard let description = Self.makeFormatDescription() else { return nil }
+        guard CarrierSamples.formatDescription != nil else { return nil }
         self.format = format
         self.stream = stream
         timeBase = stream.pointee.time_base
-        formatDescription = description
         packer = IEC61937Packer(format: format)
-    }
-
-    static func makeFormatDescription() -> CMAudioFormatDescription? {
-        var asbd = AudioStreamBasicDescription(
-            mSampleRate: Double(IEC61937Packer.carrierRate), mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: UInt32(IEC61937Packer.bytesPerFrame), mFramesPerPacket: 1,
-            mBytesPerFrame: UInt32(IEC61937Packer.bytesPerFrame), mChannelsPerFrame: 2,
-            mBitsPerChannel: 16, mReserved: 0)
-        var layout = AudioChannelLayout()
-        layout.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo
-        var description: CMAudioFormatDescription?
-        let status = CMAudioFormatDescriptionCreate(
-            allocator: kCFAllocatorDefault, asbd: &asbd, layoutSize: MemoryLayout<AudioChannelLayout>.size,
-            layout: &layout, magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &description)
-        return status == noErr ? description : nil
     }
 
     func decode(packet: UnsafeMutablePointer<AVPacket>) -> [CMSampleBuffer] {
@@ -57,31 +38,13 @@ final class SoftwarePassthroughProducer: SoftwareAudioProducing, @unchecked Send
         for burst in packed.bursts {
             let frames = burst.count / IEC61937Packer.bytesPerFrame
             guard let placed = clock.place(frames: frames),
-                  let buffer = sampleBuffer(burst, frames: frames, at: placed.start) else { continue }
+                  let buffer = CarrierSamples.buffer(burst, at: placed.start) else { continue }
             if placed.moved {
                 EngineLog.emit("[SWHost] audio: the source jumped; bursts re-placed at its time", category: .swPlayback)
             }
             buffers.append(buffer)
         }
         return buffers
-    }
-
-    private func sampleBuffer(_ burst: Data, frames: Int, at start: Int64) -> CMSampleBuffer? {
-        var block: CMBlockBuffer?
-        guard CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: burst.count, blockAllocator: kCFAllocatorDefault,
-            customBlockSource: nil, offsetToData: 0, dataLength: burst.count, flags: 0, blockBufferOut: &block) == noErr,
-              let block else { return nil }
-        let copied = burst.withUnsafeBytes { raw in
-            CMBlockBufferReplaceDataBytes(with: raw.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: burst.count)
-        }
-        guard copied == noErr else { return nil }
-        var sample: CMSampleBuffer?
-        guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(
-            allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: formatDescription, sampleCount: frames,
-            presentationTimeStamp: CMTime(value: start, timescale: CMTimeScale(IEC61937Packer.carrierRate)),
-            packetDescriptions: nil, sampleBufferOut: &sample) == noErr else { return nil }
-        return sample
     }
 
     func flush() {
