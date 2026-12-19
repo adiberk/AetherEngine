@@ -40,7 +40,7 @@ struct BurstLine {
     private(set) var position: Int64 = 0
     /// The first stream frame a track's burst may start at: the opening silence's end.
     private(set) var trackMayStart: Int64
-    private var anchor: Anchor?
+    private(set) var anchor: Anchor?
     private var muted = false
     private var laying: any BurstLaying
     private var reader: TrackReader

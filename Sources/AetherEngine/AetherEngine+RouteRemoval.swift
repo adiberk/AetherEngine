@@ -51,6 +51,8 @@ extension AetherEngine {
             forName: AVAudioSession.routeChangeNotification,
             object: AVAudioSession.sharedInstance(), queue: .main
         ) { [weak self] note in
+            // A passed-through title's carrier is asked again at every route change (`outputChanged`).
+            MainActor.assumeIsolated { self?.passedThroughFilm?.outputChanged() }
             let info = note.userInfo ?? [:]
             let reasonRaw = info[AVAudioSessionRouteChangeReasonKey] as? UInt
             let previous = info[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription

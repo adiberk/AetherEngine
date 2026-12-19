@@ -109,6 +109,12 @@ final class ReceiverStream: @unchecked Sendable {
         /// Frames of the track that runs placed where they could no longer be laid (inside the opening,
         /// or inside what the output already held), laid as silence.
         var runLost: Int64 = 0
+
+        /// Every count, for the log.
+        var summary: String {
+            "\(pieces) pieces, \(frames) frames, \(thin) thin, \(late) late, \(systemFlushes) flushed by the system, "
+                + "\(refused) refused, \(dry) dry, \(overran) overran, \(runLost * 1000 / Int64(Carrier.rate)) ms lost to runs"
+        }
     }
 
     /// How far ahead of the clock the feed keeps the output: far enough that a busy app never starves
@@ -190,11 +196,13 @@ final class ReceiverStream: @unchecked Sendable {
         }
     }
     func mute(_ on: Bool) { word { $0.line.mute(on) } }
-    /// Another track in the same silence, held: read from `source` from the next run.
+    /// Another track in the same silence, held: read from `source` from the next run. Its opening is
+    /// told again once the stream is past it, as for any new track.
     func read(from source: any TrackSource) {
         word {
             $0.unplacedRun = nil
             $0.line.read(from: source)
+            $0.openingOverTold = false
         }
     }
 
@@ -237,13 +245,22 @@ final class ReceiverStream: @unchecked Sendable {
         guard let run = unplacedRun, let stream = output.frame(atHostTime: run.hostTime) else { return }
         unplacedRun = nil
         let lost = line.run(from: BurstLine.Anchor(film: run.film, stream: stream))
-        guard lost > 0 else { return }
         counters.runLost += lost
-        EngineLog.emit("[Passthrough] stream: a run placed \(lost * 1000 / Int64(Carrier.rate)) ms of the track where it could no "
-                       + "longer be laid (the opening, or what the output held); they play as silence", category: .engine)
+        EngineLog.emit("[Passthrough] stream: run from film \(String(format: "%.3f", CMTimeGetSeconds(Carrier.time(run.film)))) s, "
+                       + "\(lost * 1000 / Int64(Carrier.rate)) ms of the track lost (laid as silence: the opening, or what the "
+                       + "output held)", category: .engine)
     }
 
     var counted: Counters { queue.sync { counters } }
+
+    /// Where the stream places the film at `hostTime`: the track's place there under the last run; nil
+    /// while held or before the clock runs.
+    func film(atHostTime hostTime: CMTime) -> CMTime? {
+        queue.sync {
+            guard let anchor = line.anchor, let frame = output.frame(atHostTime: hostTime) else { return nil }
+            return Carrier.time(anchor.film + frame - anchor.stream)
+        }
+    }
 
     // MARK: - Closing
 
@@ -416,9 +433,7 @@ final class ReceiverStream: @unchecked Sendable {
             self.closing = nil
             events.async(execute: closing)
         }
-        EngineLog.emit("[Passthrough] stream closed \(how): \(counters.pieces) pieces, \(counters.frames) frames, "
-                       + "\(counters.thin) thin, \(counters.late) late, \(counters.systemFlushes) flushed by the system, "
-                       + "\(counters.refused) refused, \(counters.dry) dry", category: .engine)
+        EngineLog.emit("[Passthrough] stream closed \(how): \(counters.summary)", category: .engine)
     }
 }
 

@@ -23,6 +23,8 @@ public enum AudioPassthroughRefusal: Sendable, Equatable {
     case notHDMI
     /// The receiver's stream failed while the title played, and why (the output's own words).
     case streamFailed(String)
+    /// The title was asked to play at a speed other than 1: bursts can't be stretched.
+    case notNormalSpeed
 }
 
 /// `LoadOptions.audioPassthrough`: the formats the host has confirmed its receiver decodes. A track

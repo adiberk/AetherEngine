@@ -97,6 +97,13 @@ extension AetherEngine {
             reanchorForAudioDelay { position, _ in await self.seek(to: position, origin: .host) }
 
         case .segmentTimestamps:
+            // A passed-through title's sound is the receiver's stream, not the segments: the offset is
+            // its lip sync, from the next run, with no reload.
+            if setPassedThroughLipSync(clamped) {
+                EngineLog.emit("[AetherEngine] AE#464: audio delay = \(Self.ms(clamped)) as the passed-through "
+                               + "title's lip sync, from its next run", category: .engine)
+                return
+            }
             // A seek is NOT enough here, and measuring it is what settled the shape: seeking to the
             // position AVPlayer is already at is a buffer hit, so it holds on to the segments cut
             // with the old offset and plays them out anyway. Dropping them under it does not help

@@ -353,6 +353,11 @@ final class NativeAVPlayerHost {
     /// t+ reference for startup diagnostics; written on MainActor, read off-main from KVO -- diagnostic-only, a torn read is harmless.
     nonisolated(unsafe) private var loadStartTime = DispatchTime.now()
     private var notificationObservers: [NSObjectProtocol] = []
+    /// A passed-through title's sound (the engine's, for the player's life): told what the picture does,
+    /// and asked before the picture plays. Nil when nothing is passed through.
+    weak var passedThroughFilm: PassedThroughFilm?
+    /// The item's timebase, watched while a title is passed through.
+    private let pictureWatch = PictureTimebaseWatch()
     private var itemDiagnostics: AVPlayerItemDiagnostics?
     private var retiringDiagnostics: [ObjectIdentifier: AVPlayerItemDiagnostics] = [:]
     private var counterGeneration = 0
@@ -734,8 +739,6 @@ final class NativeAVPlayerHost {
             }
         }
 
-        // What the passthrough carrier knows this host by: a lead-in never sums with its sound.
-        let soundID = ObjectIdentifier(self)
         // KVO fires on AVPlayerItem's queue; Task round-trips to MainActor.
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             let statusStr: String
@@ -838,7 +841,6 @@ final class NativeAVPlayerHost {
         }
         timeControlObservation = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
             let status = player.timeControlStatus
-            PassthroughCarrier.made?.rendering(soundID, status == .playing, what: "the film's sound")
             let statusStr: String
             switch status {
             case .paused:                          statusStr = "paused"
@@ -955,6 +957,7 @@ final class NativeAVPlayerHost {
             // Delivered on .main (queue: .main above), so assert MainActor to reach @MainActor state.
             MainActor.assumeIsolated {
                 self?.stallCount += 1
+                self?.passedThroughFilm?.held()
             }
         }
         notificationObservers.append(stalledObs)
@@ -967,6 +970,7 @@ final class NativeAVPlayerHost {
             EngineLog.emit("[NativeAVPlayerHost] #\(sid) didPlayToEndTime", category: .engine)
             Task { @MainActor in
                 guard let self, self.sessionID == sid else { return }
+                self.passedThroughFilm?.held()
                 // AE#287: AVPlayer ends a VOD the moment its video renderer runs dry, even with the
                 // audio-only tail still ahead. Recover before `.ended` latches; it is terminal.
                 if await self.recoverFromPrematureEnd() { return }
@@ -1021,6 +1025,7 @@ final class NativeAVPlayerHost {
                 // renderedTime tracks the parked on-screen frame mid-seek (issue #49).
                 self.renderedTime = value
                 // seekInFlight suppresses currentTime: AVPlayer still reports pre-seek clock until physical landing (issue #37).
+                self.passedThroughFilm?.tick()
                 guard !self.seekInFlight else { return }
                 self.currentTime = value
                 if value >= (self.publishedClockPeak?.seconds ?? -.infinity) {
@@ -1030,6 +1035,11 @@ final class NativeAVPlayerHost {
             }
         }
 
+        if passedThroughFilm != nil {
+            pictureWatch.watch(item, soundClock: { [weak self] in self?.avPlayer.sourceClock }) { [weak self] reading in
+                self?.passedThroughFilm?.pictureMoved(reading)
+            }
+        }
         avPlayer.replaceCurrentItem(with: item)
         if contract.nativeVideoFrameDiagnostics || contract.nativeVideoFrameRecovery {
             startVideoFrameDiagnostics(item: item, session: sid)
@@ -1098,7 +1108,6 @@ final class NativeAVPlayerHost {
 
     func tearDown() {
         unloadCurrentItem()
-        PassthroughCarrier.made?.rendering(ObjectIdentifier(self), false, what: "the film's sound")
     }
 
     /// Retire the outgoing session before the engine subscribes for its successor, without
@@ -1976,6 +1985,7 @@ final class NativeAVPlayerHost {
     }
 
     func play() {
+        guard picturePlaysWithItsSound() else { return }
         // Set intent before play() so readyToPlay observer can re-assert if the replaceCurrentItem swap swallowed it.
         playIntent = true
         // Call play() immediately (no defer-until-ready): item.status never advances past .unknown until AVPlayer is told to play.
@@ -1985,6 +1995,26 @@ final class NativeAVPlayerHost {
     func pause() {
         playIntent = false
         avPlayer.pause()
+        passedThroughFilm?.held()
+    }
+
+    /// Whether the picture may play now: a passed-through title's first play waits for the opening's
+    /// silence (the film orders the play when it may), and the picture follows the sound's clock. A
+    /// title with nothing passed through plays on the host's own clock.
+    private func picturePlaysWithItsSound() -> Bool {
+        guard let film = passedThroughFilm else {
+            if avPlayer.sourceClock != nil { avPlayer.sourceClock = nil }
+            return true
+        }
+        guard film.playAsked() else { return false }
+        let clock = film.pictureClock
+        if avPlayer.sourceClock !== clock { avPlayer.sourceClock = clock }
+        return true
+    }
+
+    /// The picture's timebase now, for a passed-through film.
+    func pictureReading() -> PictureReading? {
+        pictureWatch.reading(soundClock: avPlayer.sourceClock)
     }
 
     /// AE#711 follow-up: the picture on screen now, for the engine to hold over the gap an in-place
@@ -2163,6 +2193,7 @@ final class NativeAVPlayerHost {
         seekGeneration &+= 1
         let gen = seekGeneration
         seekInFlight = true
+        passedThroughFilm?.held()
         publishedClockPeak = nil
         // AE#629: this seek's own landing publishes the clock from here on.
         mountSeekPending = false
@@ -2305,6 +2336,11 @@ final class NativeAVPlayerHost {
     }
 
     func setRate(_ value: Float) {
+        passedThroughFilm?.rateAsked(value)
+        if value != 0, !picturePlaysWithItsSound() {
+            avPlayer.defaultRate = value
+            return
+        }
         // Non-zero rate counts as play intent (must survive replaceCurrentItem swap like play() does).
         playIntent = (value != 0)
         // #436: `play()` is rate 1.0 by definition, and it is re-issued from paths no client can see:
@@ -2322,9 +2358,14 @@ final class NativeAVPlayerHost {
         avPlayer.defaultRate = rate
     }
 
+    /// A passed-through title is muted as its track's silence in the stream, never by snapping a
+    /// volume to zero under its bursts.
     var volume: Float {
         get { avPlayer.volume }
-        set { avPlayer.volume = newValue }
+        set {
+            avPlayer.volume = newValue
+            passedThroughFilm?.muted(newValue == 0)
+        }
     }
 
     /// Stage Now Playing metadata; applied immediately and replayed onto future items created by load().
@@ -2549,6 +2590,7 @@ final class NativeAVPlayerHost {
     }
 
     private func unloadCurrentItem(inPlaceSwap: Bool = false) {
+        pictureWatch.stop()
         videoFrameTask?.cancel(); videoFrameTask = nil
         if let output = diagnosticVideoOutput { playerItem?.remove(output) }
         diagnosticVideoOutput = nil

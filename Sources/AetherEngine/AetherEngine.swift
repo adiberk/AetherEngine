@@ -926,6 +926,16 @@ public final class AetherEngine: ObservableObject {
     /// nothing was asked. Published with `audioDelivery`.
     @Published public internal(set) var audioPassthroughRefusal: AudioPassthroughRefusal?
 
+    /// The native path's passed-through sound for as long as the player is open (`AetherEngine+PassedThroughFilm`);
+    /// nil until a native load asks for passthrough.
+    var passedThroughFilm: PassedThroughFilm?
+    /// Set by `moveToDecodedSound`: the next native load (the reload at the title's place) asks for no
+    /// passthrough, and why.
+    var decodesNextLoad: AudioPassthroughRefusal?
+    /// Why the native title playing was moved to decoded sound, for `audioPassthroughRefusal`; nil when
+    /// it was not.
+    var refusalStandingDown: AudioPassthroughRefusal?
+
     /// A paused passed-through title's lead-in, waiting out `leadInAfterPauseDelay`.
     private var leadInAfterPause: Task<Void, Never>?
     /// A play waiting for a paused title's lead-in to leave the output (`play()`).
@@ -947,8 +957,8 @@ public final class AetherEngine: ObservableObject {
         return minimumRemaining > 0 || (!isReady && waited < limit)
     }
 
-    /// The one start of a passed-through track after its load's lead-in (a load, a rebuild, another
-    /// sound track): held until the lead-in has played its minimum and the item can play, then handed
+    /// The software path's one start of a passed-through track after its load's lead-in (a load, a
+    /// rebuild, another sound track): held until the lead-in has played its minimum and the item can play, then handed
     /// over the way `passthroughHandOver` says (by default a load's plays on, and the track's sound stops
     /// it as it begins), and the caller starts the host. Nothing waits
     /// where no load's lead-in plays. Throws when the load was superseded while it waited.
@@ -1049,7 +1059,12 @@ public final class AetherEngine: ObservableObject {
                                         softwareHost: pipeline.software,
                                         audioOnlyHost: pipeline.audioOnly)
         recomputeAudioShapingState()
-        let refusal = playbackBackend == .software ? softwareHost?.audioPassthroughRefusal : nativeVideoSession?.audioPassthroughRefusal
+        let refusal: AudioPassthroughRefusal?
+        if playbackBackend == .software {
+            refusal = softwareHost?.audioPassthroughRefusal
+        } else {
+            refusal = nativeVideoSession == nil ? nil : nativeVideoSession?.audioPassthroughRefusal ?? refusalStandingDown
+        }
         if audioPassthroughRefusal != refusal { audioPassthroughRefusal = refusal }
         guard audioDelivery != next else { return }
         audioDelivery = next
@@ -4657,6 +4672,7 @@ public final class AetherEngine: ObservableObject {
         leadInAfterPause?.cancel()
         playAfterLeadIn?.cancel()
         PassthroughCarrier.made?.endLeadIn("a new load")
+        passedThroughFilmNextTitle()
         let attempt = LoadAttempt()
         defer { if let gen = attempt.generation { waitingLoadGenerations.remove(gen) } }
         do {
@@ -6414,7 +6430,6 @@ public final class AetherEngine: ObservableObject {
                 // rejected or park silently, and the escalation (reload master -> reduced HDR master ->
                 // media, all on the LAN IP) is exactly the recovery that hop needs.
                 if Self.loadPerformsAutostart(options) {
-                    try await startAfterLeadIn(gen: gen) { self.nativeHost?.isReady ?? true }
                     if didSwitchPanel || airPlayServedMasterToReceiver, let session = nativeVideoSession,
                        session.servingMasterPlaylist, !options.isLive {
                         try await runStartupReadinessGate(
@@ -6504,8 +6519,9 @@ public final class AetherEngine: ObservableObject {
         playAfterLeadIn?.cancel()
         // A load's still playing once the load is done (a paused mount, a rebuild that came back paused)
         // is this play's to end too, after its minimum; during a load, its start's.
-        // Nothing of the lead-in plays where passthrough was never used.
-        guard let carrier = PassthroughCarrier.made else {
+        // Nothing of the lead-in plays where passthrough was never used, nor on the native path, whose
+        // passed-through sound is the receiver's stream (`PassedThroughFilm`, through the host's play).
+        guard let carrier = PassthroughCarrier.made, playbackBackend == .software else {
             playOn()
             return
         }
@@ -6571,8 +6587,9 @@ public final class AetherEngine: ObservableObject {
         if state == .playing {
             state = .paused
         }
-        // A passed-through title paused: the receiver hears the lead-in until it plays on.
-        if audioDelivery == .passthrough {
+        // A passed-through title paused on the software path: the receiver hears the lead-in until it
+        // plays on. The native path's stream holds in silence by itself (`PassedThroughFilm`).
+        if audioDelivery == .passthrough, playbackBackend == .software {
             leadInAfterPause?.cancel()
             leadInAfterPause = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: Self.leadInAfterPauseDelay)
@@ -7582,6 +7599,7 @@ public final class AetherEngine: ObservableObject {
         leadInAfterPause?.cancel()
         playAfterLeadIn?.cancel()
         PassthroughCarrier.made?.endLeadIn("the title stopped")
+        if finalTeardown ?? resetDisplayCriteria { closePassedThroughFilm() } else { passedThroughFilmNextTitle() }
         cancelPendingAudioSelection()
         releaseHeldPicture(reason: "stop")
         nextLoadRequestsInPlaceItemHandover = false

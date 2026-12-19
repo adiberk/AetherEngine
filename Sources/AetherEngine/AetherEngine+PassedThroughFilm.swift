@@ -1,0 +1,89 @@
+import Foundation
+import CoreMedia
+
+/// The native (AVPlayer) path's passed-through sound, wired once per load: the engine owns one
+/// `PassedThroughFilm` for as long as the player is open (so its stream goes on from one title to the
+/// next), hands it to the host, which reports what its picture does, and carries out its two orders.
+/// Nothing of it is made while `LoadOptions.audioPassthrough` is nil.
+extension AetherEngine {
+    /// A native load's session is built: its passed-through track (if any) is said to the film, which
+    /// asks the stream beside the load; a title with none ends a stream left open by the last one.
+    func passThroughFilm(session: HLSVideoEngine, host: NativeAVPlayerHost) {
+        guard loadedOptions.audioPassthrough != nil || passedThroughFilm != nil else {
+            host.passedThroughFilm = nil
+            return
+        }
+        let film = passedThroughFilm ?? makePassedThroughFilm()
+        host.passedThroughFilm = film
+        guard let track = session.passedThroughTrack, let asked = loadedOptions.audioPassthrough else {
+            return film.loadDecoded()
+        }
+        film.setLipSync(CMTime(seconds: loadedOptions.audioDelaySeconds, preferredTimescale: 48_000))
+        film.load(track, asked: asked)
+    }
+
+    /// The next title in this player is loading: the stream holds in silence through it.
+    func passedThroughFilmNextTitle() {
+        passedThroughFilm?.nextTitle()
+    }
+
+    /// The player goes (a final stop): the stream ends on a whole burst and the carrier is given back.
+    func closePassedThroughFilm() {
+        Task { await endPassedThroughFilm() }
+    }
+
+    /// The stream ends on a whole burst, the carrier is given back and the film goes: at a final stop,
+    /// and before a title whose sound another host plays (the software path, audio only). A native
+    /// title after that opens a new one, from rest.
+    func endPassedThroughFilm() async {
+        guard let film = passedThroughFilm else { return }
+        passedThroughFilm = nil
+        nativeHost?.passedThroughFilm = nil
+        await film.close()
+    }
+
+    /// The lip-sync offset of a passed-through title: from the next run, no reload. False when the title
+    /// playing is not passed through, so the caller moves the offset the usual way.
+    func setPassedThroughLipSync(_ seconds: Double) -> Bool {
+        guard let film = passedThroughFilm, audioDelivery == .passthrough else { return false }
+        film.setLipSync(CMTime(seconds: seconds, preferredTimescale: 48_000))
+        return true
+    }
+
+    private func makePassedThroughFilm() -> PassedThroughFilm {
+        let film = PassedThroughFilm(
+            sound: ReceiverSound(carrier: .shared),
+            picture: { [weak self] in self?.nativeHost?.pictureReading() },
+            after: { delay, work in
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(work) }
+            },
+            order: { [weak self] order in self?.passedThroughFilmOrdered(order) })
+        passedThroughFilm = film
+        return film
+    }
+
+    private func passedThroughFilmOrdered(_ order: PassedThroughFilm.Order) {
+        switch order {
+        case .play:
+            nativeHost?.play()
+        case .decode(let why):
+            moveToDecodedSound(why)
+        }
+    }
+
+    /// The one mover of a passed-through title to decoded sound, whatever the cause (the carrier refused
+    /// when asked again, the stream failed, a speed other than 1): the title is reloaded at its place,
+    /// playing or paused as it was, as it would play with passthrough off for that one load, and
+    /// `audioPassthroughRefusal` says why.
+    func moveToDecodedSound(_ why: AudioPassthroughRefusal) {
+        EngineLog.emit("[AetherEngine] the passed-through title goes to decoded sound at its place: \(why)", category: .engine)
+        decodesNextLoad = why
+        Task { [weak self] in
+            do {
+                try await self?.reloadAtCurrentPosition()
+            } catch {
+                EngineLog.emit("[AetherEngine] the reload to decoded sound failed: \(error)", category: .engine)
+            }
+        }
+    }
+}

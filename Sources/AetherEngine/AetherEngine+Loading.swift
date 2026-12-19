@@ -403,6 +403,9 @@ extension AetherEngine {
         }
         replayVideoNowPlayingInfo(to: host)
         self.nativeHost = host
+        // AVPlayer plays this title's own sound: a stream left open by the last title ends first.
+        host.passedThroughFilm = passedThroughFilm
+        passedThroughFilm?.loadDecoded()
         // A surface bound BEFORE load ran presentCurrentLayer() while nativeHost was still nil
         // (no-op); without this re-present nothing ever attaches host.playerLayer and AVPlayer
         // plays audio into a black view (#120). Mirrors loadNative's post-host call.
@@ -900,6 +903,10 @@ extension AetherEngine {
         // claimed it was the table the format clamp had used; two reads of a property that answers at call
         // time are not one table. Measured 203 ms apart on a device, they disagreed, and an HDR10+ title
         // whose load had read `dv=true` was served media-direct with its master withheld.
+        // A title moved to decoded sound (`moveToDecodedSound`) is built once with no passthrough asked.
+        let decodesNow = decodesNextLoad
+        decodesNextLoad = nil
+        refusalStandingDown = decodesNow
         let session = HLSVideoEngine(
             url: url,
             sourceHTTPHeaders: sourceHTTPHeaders,
@@ -915,7 +922,7 @@ extension AetherEngine {
             undecodableAudioStreamIndices: undecodableLiveAudioStreamIndices,
             audioBridgeMode: audioBridgeMode,
             objectAudioRendering: loadedOptions.objectAudioRendering,
-            audioPassthrough: loadedOptions.audioPassthrough,
+            audioPassthrough: decodesNow == nil ? loadedOptions.audioPassthrough : nil,
             stereoPresentation: loadedOptions.stereoPresentation,
             isLiveSession: isLive,
             dvrWindowSeconds: dvrWindowSeconds,
@@ -1448,6 +1455,7 @@ extension AetherEngine {
         }
         replayVideoNowPlayingInfo(to: host)
         self.nativeHost = host
+        passThroughFilm(session: session, host: host)
         startDualLayerOutputRoute(player: host.avPlayer)
         // AE#446 round 5: an item's axis is stated by the playlist it loads, so the statement has to be
         // keyed to the item that loaded it. Installed on the one funnel every attach passes through, so
@@ -2023,6 +2031,8 @@ extension AetherEngine {
         generation: UInt64,
         elType: String? = nil
     ) async throws {
+        // Another host plays this title's sound: a stream left open by the last title ends first.
+        await endPassedThroughFilm()
         try checkLoadCurrent(generation)
         sessionCacheStatusToken &+= 1
         diagnostics.sessionCacheStatus = .inactive
@@ -2293,6 +2303,8 @@ extension AetherEngine {
         preopenedDemuxer: Demuxer?,
         generation: UInt64
     ) async throws {
+        // Another host plays this title's sound: a stream left open by the last title ends first.
+        await endPassedThroughFilm()
         await activateRendererAudioSession(audioSourceStreamIndex: audioSourceStreamIndex)
         try checkLoadCurrent(generation)
         let host = AudioPlaybackHost()
@@ -2368,6 +2380,8 @@ extension AetherEngine {
         httpHeaders: [String: String],
         generation: UInt64
     ) async throws {
+        // Another host plays this title's sound: a stream left open by the last title ends first.
+        await endPassedThroughFilm()
         // Reuse the persistent host (MPNowPlayingSession survives across tracks). host.load() swaps the item via replaceCurrentItem.
         await activateRendererAudioSession()
         try checkLoadCurrent(generation)
@@ -2889,9 +2903,6 @@ extension AetherEngine {
                     settleCap: loadedOptions.isLive ? .standard : .awaitObservedEnd,
                     isCurrent: { self.loadGeneration == gen })
                 try checkLoadCurrent(gen)
-                if transportIntentUnderReconstruction ?? resumesPlaying {
-                    try await startAfterLeadIn(gen: gen) { self.nativeHost?.isReady ?? true }
-                }
                 if transportIntentUnderReconstruction ?? resumesPlaying { nativeHost?.play() }
                 else { nativeHost?.pause() }
             }

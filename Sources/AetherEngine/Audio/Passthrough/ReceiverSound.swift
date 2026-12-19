@@ -37,6 +37,11 @@ protocol PassedThroughSound: AnyObject, Sendable {
     /// The clock the stream's output plays on, for the picture to follow (`AVPlayer.sourceClock`), so
     /// picture and sound never drift apart. Nil with no stream open.
     var pictureClock: CMClock? { get }
+    /// Where the stream places the film at `hostTime` (the lip-sync offset taken back out), so a host can
+    /// say how far its picture is from the sound; nil with no stream open or while held.
+    func film(atHostTime hostTime: CMTime) -> CMTime?
+    /// The open stream's counts so far (the holes a listener can't see among them); nil with none open.
+    var counted: ReceiverStream.Counters? { get }
     /// The route changed: the carrier is asked again; refused, the stream stops at once, the carrier
     /// is given back, and the title goes to decoded sound.
     func outputChanged()
@@ -146,6 +151,15 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
 
     var pictureClock: CMClock? {
         lock.withLock { opened?.stream }?.pictureClock
+    }
+
+    func film(atHostTime hostTime: CMTime) -> CMTime? {
+        let (stream, offset) = lock.withLock { (opened?.stream, lipSync) }
+        return stream?.film(atHostTime: CMTimeAdd(hostTime, offset))
+    }
+
+    var counted: ReceiverStream.Counters? {
+        lock.withLock { opened?.stream }?.counted
     }
 
     func outputChanged() {
