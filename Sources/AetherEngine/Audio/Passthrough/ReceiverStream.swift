@@ -30,12 +30,13 @@ enum ReceiverOutputAnswer: Equatable, Sendable {
 /// The receiver's one stream while a passed-through title is open (`docs/plans/passthrough-one-stream.md`
 /// in HomeTV): `BurstLine`'s pieces handed to the output a fixed `lead` ahead of its clock, never
 /// stopped, flushed or re-timed by us until it closes, and closed only once everything handed has
-/// played, so it ends on a whole burst. The host's words (the track's packets, run, hold, mute, another
-/// silence) go to the line through it; a run's anchor is given in host time and placed on the stream's
+/// played, so it ends on a whole burst. The line reads the track from its source as it goes; the host's
+/// words (run, hold, mute, another track or silence) go to the line through it; a run's anchor is given in host time and placed on the stream's
 /// clock here, once that clock runs. After a close they change nothing.
 ///
 /// Counts what a listener can't see: the pieces and frames handed over, the looks that found less than
-/// a piece waiting (a starving feed is a hole), and the flushes the system made. The session's own events
+/// a piece waiting (a starving feed is a hole), the flushes the system made, and the pieces laid as
+/// silence because the track's source had nothing where it should have played (dry). The session's own events
 /// (an interruption, the sound off HDMI) are the carrier's, which closes the stream at once
 /// (`closeNow()`). A failed output closes the stream and is told once (`failed`).
 ///
@@ -53,6 +54,8 @@ final class ReceiverStream: @unchecked Sendable {
         var systemFlushes = 0
         /// Pieces the output was not ready for, each counted once however many looks it waits.
         var refused = 0
+        /// Pieces laid as silence where the track should have played, for want of its packets.
+        var dry = 0
     }
 
     /// How far ahead of the clock the feed keeps the output: far enough that a busy app never starves
@@ -79,6 +82,7 @@ final class ReceiverStream: @unchecked Sendable {
     private var closed = false
     private var wasThin = false
     private var wasLate = false
+    private var wasDry = false
     /// The last piece's length: what a look should find waiting at the least.
     private var pieceFrames: Int64 = 0
     private var counters = Counters()
@@ -86,14 +90,15 @@ final class ReceiverStream: @unchecked Sendable {
     /// the host time it plays at. Placed as soon as the output's clock runs.
     private var unplacedRun: (film: Int64, hostTime: CMTime)?
 
-    /// A stream that opens with `pauses` seconds of pause bursts, then `silence` for `opening`
-    /// seconds (`OpeningSilence`), on `output`; `failed` is told, on `callbacks`, if the output fails.
-    init(silence: SilentFrames.Silence, pauses: TimeInterval, opening: TimeInterval, output: any ReceiverOutput,
-         callbacks: DispatchQueue, failed: @escaping @Sendable (String) -> Void) {
+    /// A stream of `source`'s track that opens with `pauses` seconds of pause bursts, then `silence`
+    /// for `opening` seconds (`OpeningSilence`), on `output`; `failed` is told, on `callbacks`, if the
+    /// output fails.
+    init(silence: SilentFrames.Silence, source: any TrackSource, pauses: TimeInterval, opening: TimeInterval,
+         output: any ReceiverOutput, callbacks: DispatchQueue, failed: @escaping @Sendable (String) -> Void) {
         self.output = output
         self.callbacks = callbacks
         self.failed = failed
-        line = BurstLine(silence: silence, pauses: pauses, opening: opening)
+        line = BurstLine(silence: silence, source: source, pauses: pauses, opening: opening)
         output.onSystemFlush { [weak self] frame in
             guard let self else { return }
             queue.async { [weak self] in self?.systemFlushed(from: frame) }
@@ -119,8 +124,6 @@ final class ReceiverStream: @unchecked Sendable {
 
     // MARK: - The host's words
 
-    func add(_ packet: BurstLine.Packet) { word { $0.line.add(packet) } }
-    func dropTrack() { word { $0.line.dropTrack() } }
     func hold() {
         word {
             $0.unplacedRun = nil
@@ -128,7 +131,22 @@ final class ReceiverStream: @unchecked Sendable {
         }
     }
     func mute(_ on: Bool) { word { $0.line.mute(on) } }
-    func change(to silence: SilentFrames.Silence, opening: TimeInterval) { word { $0.line.change(to: silence, opening: opening) } }
+    /// Another track in the same silence, held: read from `source` from the next run.
+    func read(from source: any TrackSource) {
+        word {
+            $0.unplacedRun = nil
+            $0.line.read(from: source)
+        }
+    }
+
+    /// Another track whose silence differs, held: its silence from the next piece, its track from
+    /// `source` no sooner than `opening` seconds from there.
+    func change(to silence: SilentFrames.Silence, source: any TrackSource, opening: TimeInterval) {
+        word {
+            $0.unplacedRun = nil
+            $0.line.change(to: silence, source: source, opening: opening)
+        }
+    }
 
     /// The film is at `film` at `hostTime`: placed on the stream's clock now if it runs, else as it starts.
     func run(film: CMTime, atHostTime hostTime: CMTime) {
@@ -212,6 +230,7 @@ final class ReceiverStream: @unchecked Sendable {
             switch output.enqueue(piece.bytes, at: piece.start) {
             case .taken:
                 wasLate = false
+                countDry(piece)
                 handed.append(piece)
                 pieceFrames = piece.frames
                 counters.pieces += 1
@@ -230,6 +249,16 @@ final class ReceiverStream: @unchecked Sendable {
                 return
             }
         }
+    }
+
+    private func countDry(_ piece: BurstLine.Piece) {
+        if piece.dry {
+            counters.dry += 1
+            if !wasDry {
+                EngineLog.emit("[Passthrough] stream dry: the track had nothing to lay at frame \(piece.start)", category: .engine)
+            }
+        }
+        wasDry = piece.dry
     }
 
     /// Whether `piece` may still be handed with the output's clock at `clock`: only while the clock has
@@ -290,7 +319,7 @@ final class ReceiverStream: @unchecked Sendable {
         }
         EngineLog.emit("[Passthrough] stream closed \(how): \(counters.pieces) pieces, \(counters.frames) frames, "
                        + "\(counters.thin) thin, \(counters.late) late, \(counters.systemFlushes) flushed by the system, "
-                       + "\(counters.refused) refused", category: .engine)
+                       + "\(counters.refused) refused, \(counters.dry) dry", category: .engine)
     }
 }
 

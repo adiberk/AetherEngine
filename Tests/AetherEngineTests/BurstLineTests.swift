@@ -49,10 +49,15 @@ final class BurstLineTests: XCTestCase {
         }
 
         /// Packets from the `k`-th on, each placed on the film's clock by its number.
-        func from(_ k: Int, count: Int? = nil) -> [BurstLine.Packet] {
+        func from(_ k: Int, count: Int? = nil) -> [(film: Int64, data: Data)] {
             let first = numbers.values.min()!
             let end = count.map { min(packets.count, k - first + $0) } ?? packets.count
-            return (k - first..<end).map { BurstLine.Packet(film: film(first + $0), data: packets[$0]) }
+            return (k - first..<end).map { (film(first + $0), packets[$0]) }
+        }
+
+        /// A source holding the packets from the `k`-th on.
+        func source(from k: Int? = nil, count: Int? = nil) -> ClipSource {
+            ClipSource(from(k ?? numbers.values.min()!, count: count))
         }
 
         func film(_ number: Int) -> Int64 {
@@ -76,8 +81,12 @@ final class BurstLineTests: XCTestCase {
         /// Where each piece handed out ended, in bytes: every place the stream can be closed.
         private(set) var ends: [Int] = []
 
-        init(_ silence: SilentFrames.Silence, pauses: TimeInterval = 0, opening: TimeInterval = OpeningSilence.warm) {
-            line = BurstLine(silence: silence, pauses: pauses, opening: opening)
+        /// Pieces laid as silence for want of the track.
+        private(set) var dry = 0
+
+        init(_ silence: SilentFrames.Silence, source: any TrackSource = ClipSource(), pauses: TimeInterval = 0,
+             opening: TimeInterval = OpeningSilence.warm) {
+            line = BurstLine(silence: silence, source: source, pauses: pauses, opening: opening)
         }
 
         mutating func play(_ seconds: TimeInterval) {
@@ -88,11 +97,8 @@ final class BurstLineTests: XCTestCase {
                 XCTAssertGreaterThan(piece.bytes.count, 0)
                 carrier += piece.bytes
                 ends.append(carrier.count)
+                if piece.dry { dry += 1 }
             }
-        }
-
-        mutating func add(_ packets: [BurstLine.Packet]) {
-            packets.forEach { line.add($0) }
         }
 
         /// An anchor `ahead` frames from where the line is, the film at `film`.
@@ -170,8 +176,7 @@ final class BurstLineTests: XCTestCase {
                 return packer.pack(bytes).bursts[0]
             }).bursts[0].period)
             for into in [0, 37, period / 3, period - 5] {
-                var stream = Stream(track.silence)
-                stream.add(track.from(0))
+                var stream = Stream(track.silence, source: track.source())
                 let start = (stream.line.trackMayStart / period + 1) * period + into
                 let anchor = BurstLine.Anchor(film: 0, stream: start)
                 stream.line.run(from: anchor)
@@ -184,8 +189,7 @@ final class BurstLineTests: XCTestCase {
         // A host that anchors the track before the opening has run: the opening still runs whole, and
         // the track joins in step with the picture where it ends.
         let track = Self.dolbyPlus
-        var stream = Stream(track.silence)
-        stream.add(track.from(0))
+        var stream = Stream(track.silence, source: track.source())
         let early = BurstLine.Anchor(film: 0, stream: 1_000)
         stream.line.run(from: early)
         stream.play(OpeningSilence.warm + 2)
@@ -200,8 +204,7 @@ final class BurstLineTests: XCTestCase {
     /// TrueHD the same opening, the MAT frames starting where the pause bursts end.
     func testAColdOpeningIsPauseBurstsThenTheTracksSilence() throws {
         let track = Self.dolbyPlus
-        var stream = Stream(track.silence, pauses: OpeningSilence.coldPauses, opening: OpeningSilence.fromCold)
-        stream.add(track.from(0))
+        var stream = Stream(track.silence, source: track.source(), pauses: OpeningSilence.coldPauses, opening: OpeningSilence.fromCold)
         let pausesEnd = Carrier.frames(OpeningSilence.coldPauses)
         XCTAssertEqual(stream.line.trackMayStart, pausesEnd + Carrier.frames(OpeningSilence.fromCold))
         let anchor = stream.anchor(film: 0, ahead: stream.line.trackMayStart + 500)
@@ -229,8 +232,7 @@ final class BurstLineTests: XCTestCase {
     /// placed to meet the picture, which stopped a moment behind it (the output's lead).
     func testPauseThenPlayGoesOnFromWhereTheSoundStoppedWithNothingRepeated() {
         let track = Self.dolbyPlus
-        var stream = Stream(track.silence)
-        stream.add(track.from(0))
+        var stream = Stream(track.silence, source: track.source())
         let first = stream.anchor(film: 0, ahead: stream.line.trackMayStart)
         stream.line.run(from: first)
         stream.play(5)
@@ -250,14 +252,11 @@ final class BurstLineTests: XCTestCase {
     /// run, the film played on at the new place.
     func testAHeldSkipLandsTheTrackAtItsNewPlace() {
         let track = Self.dolbyPlus
-        var stream = Stream(track.silence)
-        stream.add(track.from(0))
+        var stream = Stream(track.silence, source: track.source())
         let first = stream.anchor(film: 0, ahead: stream.line.trackMayStart)
         stream.line.run(from: first)
         stream.play(4)
         stream.line.hold()
-        stream.line.dropTrack()
-        stream.add(track.from(200))
         stream.play(0.7)
         let landed = stream.anchor(film: track.film(200), ahead: 777)
         stream.line.run(from: landed)
@@ -269,32 +268,45 @@ final class BurstLineTests: XCTestCase {
     /// land, and nothing of what was read ahead of the old place plays.
     func testASkipBackWhilePlayingLandsTheTrackAtTheEarlierPlace() {
         let track = Self.dolbyPlus
-        var stream = Stream(track.silence)
-        stream.add(track.from(0))
+        var stream = Stream(track.silence, source: track.source())
         stream.line.run(from: stream.anchor(film: 0, ahead: stream.line.trackMayStart))
         stream.play(OpeningSilence.warm + 1.5)
         let skipped = stream.line.position
         stream.line.hold()
-        stream.line.dropTrack()
-        stream.add(track.from(5))
         let landed = stream.anchor(film: track.film(5), ahead: Carrier.frames(0.2))
         stream.line.run(from: landed)
         stream.play(2)
         assertPlaced(read(stream, [track], silences: [track.silence]), from: 5, by: landed, track, after: skipped)
     }
 
+    /// A skip back with the old place's packets still in the source (a store keeps what it read until
+    /// its segment goes; when the track was pushed, one of them landing after the seek held the new
+    /// place back behind silence): the track starts on the new anchor, from the new place, and nothing of
+    /// the old place plays.
+    func testAPacketOfTheOldPlaceLandingLateDoesNotHoldTheNewPlaceBack() {
+        let track = Self.dolbyPlus
+        let old = track.packets.count - 1
+        var stream = Stream(track.silence, source: track.source())
+        stream.line.run(from: stream.anchor(film: 0, ahead: stream.line.trackMayStart))
+        stream.play(OpeningSilence.warm + 1.5)
+        let skipped = stream.line.position
+        stream.line.hold()
+        let landed = stream.anchor(film: track.film(5), ahead: Carrier.frames(0.2))
+        stream.line.run(from: landed)
+        stream.play(2)
+        let bursts = read(stream, [track], silences: [track.silence])
+        XCTAssertFalse(bursts.contains { $0.start >= skipped && $0.number == old }, "the old place's packet")
+        assertPlaced(bursts, from: 5, count: 40, by: landed, track, after: skipped)
+    }
+
     /// A seek while paused: the new place's packets come while silence plays, and play starts there.
     func testASeekWhilePausedGoesOnFromTheNewPlace() {
         let track = Self.dolbyPlus
-        var stream = Stream(track.silence)
-        stream.add(track.from(0))
+        var stream = Stream(track.silence, source: track.source())
         stream.line.run(from: stream.anchor(film: 0, ahead: stream.line.trackMayStart))
         stream.play(4)
         stream.line.hold()
-        stream.play(1.5)
-        stream.line.dropTrack()
-        stream.add(track.from(60))
-        stream.play(1.5)
+        stream.play(3)
         let played = stream.anchor(film: track.film(60), ahead: 4_321)
         stream.line.run(from: played)
         stream.play(2)
@@ -306,14 +318,12 @@ final class BurstLineTests: XCTestCase {
     func testAnotherTrackInTheSameFormatGoesOnInTheSameSilence() throws {
         let track = Self.dolbyPlus
         let other = try Track("passthrough-eac3", as: .dolbyDigitalPlus, numberedFrom: 100_000, times: 4)
-        var stream = Stream(track.silence)
-        stream.add(track.from(0))
+        var stream = Stream(track.silence, source: track.source())
         stream.line.run(from: stream.anchor(film: 0, ahead: stream.line.trackMayStart))
         stream.play(4)
         stream.line.hold()
-        stream.line.dropTrack()
+        stream.line.read(from: other.source())
         stream.play(3)
-        stream.add(other.from(100_010))
         let started = stream.anchor(film: other.film(100_010), ahead: 999)
         stream.line.run(from: started)
         stream.play(2)
@@ -325,13 +335,11 @@ final class BurstLineTests: XCTestCase {
     func testAnotherFormatOpensWithItsOwnSilenceAfterTheLastWholeBurst() throws {
         let track = Self.dolbyPlus
         let dts = try Track("passthrough-dtshd", as: .dts, numberedFrom: 100_000, times: 40)
-        var stream = Stream(track.silence)
-        stream.add(track.from(0))
+        var stream = Stream(track.silence, source: track.source())
         stream.line.run(from: stream.anchor(film: 0, ahead: stream.line.trackMayStart))
         stream.play(4)
         let changed = stream.line.position
-        stream.line.change(to: dts.silence, opening: OpeningSilence.afterAnotherFormat)
-        stream.add(dts.from(100_000))
+        stream.line.change(to: dts.silence, source: dts.source(), opening: OpeningSilence.afterAnotherFormat)
         let started = BurstLine.Anchor(film: dts.film(100_000), stream: stream.line.trackMayStart + 11)
         stream.line.run(from: started)
         stream.play(OpeningSilence.afterAnotherFormat + 2)
@@ -346,14 +354,12 @@ final class BurstLineTests: XCTestCase {
     func testNextEpisodeInTheSameFormatStartsFromTheLastOnesSilence() throws {
         let track = Self.dolbyPlus
         let next = try Track("passthrough-eac3", as: .dolbyDigitalPlus, numberedFrom: 100_000, times: 4)
-        var stream = Stream(track.silence)
-        stream.add(track.from(0, count: 64))
+        var stream = Stream(track.silence, source: track.source(count: 64))
         let first = stream.anchor(film: 0, ahead: stream.line.trackMayStart)
         stream.line.run(from: first)
         stream.play(6)
         stream.line.hold()
-        stream.line.dropTrack()
-        stream.add(next.from(100_000))
+        stream.line.read(from: next.source())
         stream.play(2)
         let started = stream.anchor(film: next.film(100_000), ahead: 2_048)
         stream.line.run(from: started)
@@ -363,17 +369,18 @@ final class BurstLineTests: XCTestCase {
         assertPlaced(bursts, from: 100_000, by: started, next)
     }
 
-    /// A stall: the track's packets run out mid-play and silence goes on; the host holds the picture
-    /// and plays again as the packets come back.
+    /// A stall: the track's packets run out mid-play and silence goes on, counted dry; the host holds
+    /// the picture and plays again as the packets come back.
     func testAStallIsSilenceUntilTheTrackComesBack() {
         let track = Self.dolbyPlus
-        var stream = Stream(track.silence)
-        stream.add(track.from(0, count: 100))
+        let source = track.source(count: 100)
+        var stream = Stream(track.silence, source: source)
         let first = stream.anchor(film: 0, ahead: stream.line.trackMayStart)
         stream.line.run(from: first)
         stream.play(OpeningSilence.warm + 4)
+        XCTAssertGreaterThan(stream.dry, 0, "the silence where the track ran out")
         stream.line.hold()
-        stream.add(track.from(100))
+        source.add(track.from(100))
         stream.play(0.5)
         let again = stream.anchor(film: track.film(100), ahead: 1_234)
         stream.line.run(from: again)
@@ -387,8 +394,7 @@ final class BurstLineTests: XCTestCase {
     /// same anchor after.
     func testMuteIsTheTracksSilenceWhileTheFilmGoesOn() {
         let track = Self.dolbyPlus
-        var stream = Stream(track.silence)
-        stream.add(track.from(0))
+        var stream = Stream(track.silence, source: track.source())
         let first = stream.anchor(film: 0, ahead: stream.line.trackMayStart)
         stream.line.run(from: first)
         stream.play(OpeningSilence.warm + 2)
@@ -414,8 +420,7 @@ final class BurstLineTests: XCTestCase {
         // An opening this short keeps the stream small enough to read at every end; the join it reaches
         // is the same: a silent burst cut after its payload (4941 frames in), or zeros (37).
         for into: Int64 in [37, 4941] {
-            var stream = Stream(track.silence, opening: 0.1)
-            stream.add(track.from(0))
+            var stream = Stream(track.silence, source: track.source(), opening: 0.1)
             stream.line.run(from: BurstLine.Anchor(film: 0, stream: 3 * track.frames + into))
             stream.play(0.3)
             for end in stream.ends {
@@ -441,21 +446,21 @@ final class BurstLineTests: XCTestCase {
         let silence = try PassthroughClip.silence("passthrough-truehd.mka", as: .trueHD)
         XCTAssertEqual(silence.layout, .surround51)
 
-        var stream = Stream(track.silence)
-        stream.add(track.from(0))
+        var stream = Stream(track.silence, source: track.source())
         stream.line.run(from: stream.anchor(film: 0, ahead: stream.line.trackMayStart))
         stream.play(OpeningSilence.warm + 1)
         let changed = stream.line.position
-        stream.line.change(to: silence, opening: OpeningSilence.afterAnotherFormat)
         let unit = TrueHDUnitLaying.unitFrames
         let millisecond = Int64(Carrier.rate / 1000)
         let joined = try XCTUnwrap((240..<trueHD.count).first { isMajorSync(trueHD[$0]) })
         let truncated = try XCTUnwrap((joined + 1..<trueHD.count).first { Int64($0) * unit % millisecond == unit })
+        var stamped: [(film: Int64, data: Data)] = []
         for (k, data) in trueHD.enumerated() {
             let exact = Int64(k) * unit
             let stamp = k == truncated ? exact / millisecond : (exact + millisecond / 2) / millisecond
-            stream.line.add(BurstLine.Packet(film: stamp * millisecond, data: data))
+            stamped.append((stamp * millisecond, data))
         }
+        stream.line.change(to: silence, source: ClipSource(stamped), opening: OpeningSilence.afterAnotherFormat)
         // Anchored a fifth of a second before the opening ends: what falls inside it is let go, and the
         // track starts at its first major sync after.
         stream.line.run(from: BurstLine.Anchor(film: 0, stream: stream.line.trackMayStart - Carrier.frames(0.2)))

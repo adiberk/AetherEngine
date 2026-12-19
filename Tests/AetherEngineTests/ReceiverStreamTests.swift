@@ -70,10 +70,16 @@ final class ReceiverStreamTests: XCTestCase {
     }()
     private let told = Told()
 
-    private func stream(on recorder: Recorder) -> ReceiverStream {
+    private func stream(on recorder: Recorder, source: any TrackSource = ClipSource()) -> ReceiverStream {
         let told = told
-        return ReceiverStream(silence: Self.silence, pauses: 0, opening: OpeningSilence.warm, output: recorder,
+        return ReceiverStream(silence: Self.silence, source: source, pauses: 0, opening: OpeningSilence.warm, output: recorder,
                               callbacks: callbacks, failed: { told.add($0) })
+    }
+
+    /// The Dolby Digital Plus clip, a packet a period.
+    private static func track() throws -> ClipSource {
+        let packets = try PassthroughClip.packets(PassthroughClip.url("passthrough-eac3.mka"))
+        return ClipSource(packets.enumerated().map { (Int64($0.offset) * period, $0.element) })
     }
 
     /// Waits until what the callbacks queue holds now has run: the callbacks a call sent.
@@ -113,11 +119,7 @@ final class ReceiverStreamTests: XCTestCase {
     /// time plays at.
     func testARunsHostTimeIsPlacedOnTheStreamsClock() throws {
         let recorder = Recorder()
-        let stream = stream(on: recorder)
-        let packets = try PassthroughClip.packets(PassthroughClip.url("passthrough-eac3.mka"))
-        for (k, packet) in packets.enumerated() {
-            stream.add(BurstLine.Packet(film: Int64(k) * Self.period, data: packet))
-        }
+        let stream = stream(on: recorder, source: try Self.track())
         let at = CMTime(seconds: OpeningSilence.warm + 0.5, preferredTimescale: CMTimeScale(Carrier.rate))
         stream.run(film: .zero, atHostTime: at)
         for clock in stride(from: Int64(0), through: Carrier.frames(OpeningSilence.warm + 1), by: 9_000) {
@@ -135,11 +137,7 @@ final class ReceiverStreamTests: XCTestCase {
     func testARunBeforeTheClockStartsIsPlacedOnceItRuns() throws {
         let recorder = Recorder()
         recorder.restsUntilStarted = true
-        let stream = stream(on: recorder)
-        let packets = try PassthroughClip.packets(PassthroughClip.url("passthrough-eac3.mka"))
-        for (k, packet) in packets.enumerated() {
-            stream.add(BurstLine.Packet(film: Int64(k) * Self.period, data: packet))
-        }
+        let stream = stream(on: recorder, source: try Self.track())
         let at = CMTime(seconds: OpeningSilence.warm + 0.5, preferredTimescale: CMTimeScale(Carrier.rate))
         stream.run(film: .zero, atHostTime: at)
         stream.start()
