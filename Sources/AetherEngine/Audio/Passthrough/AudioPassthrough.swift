@@ -90,11 +90,20 @@ enum StreamVerdict: Equatable, Sendable {
 
 extension AudioPassthrough {
     /// The one verdict for a track on the receiver's stream, asked at every build of its title, the
-    /// engine's own rebuilds included: a format the host confirmed, that packs on the carrier and has
-    /// silence of its own, while the sound leaves by HDMI and the session takes the carrier
-    /// (`PassthroughCarrier.holdForStream()`).
+    /// engine's own rebuilds included: what the track itself decides (`trackVerdict(for:)`), then, while
+    /// the sound leaves by HDMI, the session taking the carrier (`PassthroughCarrier.holdForStream()`).
     /// The carrier is asked last, so a track that will decode anyway never writes the session.
     func verdict(for track: PassthroughTrack, carrier: PassthroughCarrier) -> StreamVerdict {
+        let verdict = trackVerdict(for: track)
+        guard case .sends = verdict else { return verdict }
+        if case .refused(let why) = carrier.holdForStream() { return .decodes(why) }
+        return verdict
+    }
+
+    /// The verdict's parts that touch nothing: a format the host confirmed, that packs on the carrier
+    /// and has silence of its own. `.sends` here is "sent, if the carrier is held"; `ReceiverSound`
+    /// asks it first, so a track that decodes anyway never runs the receiver's reset either.
+    func trackVerdict(for track: PassthroughTrack) -> StreamVerdict {
         let format: PassthroughFormat
         switch choice(codecID: track.codecID, sampleRate: track.sampleRate, profile: track.profile) {
         case .notAFormat: return .notAFormat
@@ -104,7 +113,6 @@ extension AudioPassthrough {
         guard let silence = SilentFrames.silence(for: format, sampleRate: Int(track.sampleRate), channels: Int(track.channels)) else {
             return .decodes(.notThisStream(format))
         }
-        if case .refused(let why) = carrier.holdForStream() { return .decodes(why) }
         return .sends(format, silence)
     }
 }

@@ -418,6 +418,10 @@ final class PassthroughCarrier: @unchecked Sendable {
         return hold()
     }
 
+    /// Whether the sound leaves by HDMI, the only place bursts may go; false with no session. Read
+    /// without the carrier's lock, as `holdForStream()` reads it: a route read takes its own time.
+    var leavesByHDMI: Bool { session?.leavesByHDMI ?? false }
+
     // MARK: - The receiver's reset (`ReceiverReset`), whose every write to the session is made here
 
     /// The reset's steps before its silent Atmos: multichannel content off, the session active, and no
