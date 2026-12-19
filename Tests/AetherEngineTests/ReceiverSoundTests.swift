@@ -4,20 +4,18 @@ import AetherLibavcodec
 @testable import AetherEngine
 
 /// A passed-through title's sound (`ReceiverSound`) as both hosts will talk to it, on a fake session,
-/// recorders in place of the renderer and feeds that look when the test says: the opening it picks from
-/// what it last sent and when, the receiver's reset in front of a cold one only (a fake, written in the
-/// session's log beside the carrier's asks), its words taken one at a time so two streams never play
-/// at once, the stream always stopped before the carrier is given back, the carrier kept a while after
-/// a close and then given back, and every cause that moves a playing title to decoded sound told.
+/// recorders in place of the renderer and feeds that look when the test says: every stream from rest
+/// behind the receiver's reset (a fake, written in the session's log beside the carrier's asks), the
+/// stream kept open inside one player, its words taken one at a time so two streams never play at once,
+/// the stream always stopped before the carrier is given back and given back at every close, and every
+/// cause that moves a playing title to decoded sound told.
 final class ReceiverSoundTests: XCTestCase {
     /// What the sound made, told and scheduled, kept from its queues.
     private final class Kept: @unchecked Sendable {
         private let lock = NSLock()
         private var made: [(output: RecordingOutput, ticks: ManualTicks)] = []
         private var told: [ReceiverSoundHeard] = []
-        private var scheduled: [@Sendable () -> Void] = []
         private var overlapped = false
-        var now = Date(timeIntervalSince1970: 0)
 
         /// A new output; noted if one made before it still plays.
         func make(_ log: StepLog) -> RecordingOutput {
@@ -35,17 +33,6 @@ final class ReceiverSoundTests: XCTestCase {
         var twoAtOnce: Bool { lock.withLock { overlapped } }
         func hear(_ event: ReceiverSoundHeard) { lock.withLock { told.append(event) } }
         var heard: [ReceiverSoundHeard] { lock.withLock { told } }
-        func pass(_ seconds: TimeInterval) { lock.withLock { now += seconds } }
-        var clock: Date { lock.withLock { now } }
-        func schedule(_ work: @escaping @Sendable () -> Void) { lock.withLock { scheduled.append(work) } }
-        /// Runs what was scheduled (the carrier's keeping running out).
-        func runScheduled() {
-            let due = lock.withLock { () -> [@Sendable () -> Void] in
-                defer { scheduled.removeAll() }
-                return scheduled
-            }
-            due.forEach { $0() }
-        }
     }
 
     /// The receiver's reset as a fake: counts its runs, writes "reset" in the session's log, and waits
@@ -84,8 +71,7 @@ final class ReceiverSoundTests: XCTestCase {
         let (kept, log) = (kept, session.log)
         return ReceiverSound(carrier: carrier, reset: reset,
                              makeOutput: { log.add("output"); return kept.make(log) },
-                             makeTicks: { kept.ticksForNewest() },
-                             now: { kept.clock }, after: { _, work in kept.schedule(work) })
+                             makeTicks: { kept.ticksForNewest() })
     }
 
     private func open(_ sound: ReceiverSound, _ track: PassthroughTrack, source: any TrackSource = ClipSource()) async -> StreamVerdict {
@@ -134,34 +120,24 @@ final class ReceiverSoundTests: XCTestCase {
 
     // MARK: - The opening
 
-    /// From cold the first time, behind the reset, which runs before the carrier is asked and before
-    /// any output is made; warm within a minute of the last stream in the same format, no reset; five
-    /// seconds after another format's; cold again past the minute, the reset again.
-    func testTheOpeningComesFromWhatWasLastSentAndWhen() async {
+    /// Every open from rest runs the reset before the carrier is asked and before any output is made,
+    /// and opens with the silence from cold; a close ends the stream and gives the carrier back at once,
+    /// so the next title's open runs the reset again.
+    func testEveryOpenFromRestRunsTheResetAndACloseGivesTheCarrierBack() async {
         let sound = sound()
         let verdict = await open(sound, Self.dolbyPlus)
         XCTAssertEqual(verdict, .sends(.dolbyDigitalPlus, SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 48_000, channels: 6)!))
         XCTAssertEqual(session.log.steps, ["reset", "carrier 192000 2 true", "output"], "the reset, then the carrier, then the stream")
-        XCTAssertEqual(Self.seconds(sound.losesNothingFrom), OpeningSilence.fromCold, "from cold")
-        XCTAssertEqual(sound.lastOpening, .init(reset: true, silence: OpeningSilence.fromCold))
+        XCTAssertEqual(Self.seconds(sound.losesNothingFrom), OpeningSilence.fromCold)
         await close(sound)
-        kept.pass(30)
-        _ = await open(sound, Self.dolbyPlus)
-        XCTAssertEqual(Self.seconds(sound.losesNothingFrom), OpeningSilence.warm, "warm within a minute")
-        XCTAssertEqual(sound.lastOpening, .init(reset: false, silence: OpeningSilence.warm))
-        await close(sound)
-        kept.pass(30)
+        XCTAssertFalse(carrier.isHeld, "given back at the close")
+        XCTAssertEqual(Array(session.log.steps.suffix(2)), ["output stopped", Self.givenBack])
         _ = await open(sound, Self.dts)
-        XCTAssertEqual(Self.seconds(sound.losesNothingFrom), OpeningSilence.afterAnotherFormat, "after another format")
-        XCTAssertEqual(sound.lastOpening, .init(reset: false, silence: OpeningSilence.afterAnotherFormat))
-        XCTAssertEqual(reset.runs, 1, "no reset while warm")
-        await close(sound)
-        kept.pass(OpeningSilence.staysWarmFor + 1)
-        _ = await open(sound, Self.dts)
-        XCTAssertEqual(sound.lastOpening, .init(reset: true, silence: OpeningSilence.fromCold), "cold past the minute")
+        XCTAssertEqual(Array(session.log.steps.suffix(3)), ["reset", "carrier 192000 2 true", "output"], "the next player's open, behind the reset again")
+        XCTAssertEqual(Self.seconds(sound.losesNothingFrom), OpeningSilence.fromCold)
         XCTAssertEqual(reset.runs, 2)
         await close(sound)
-        XCTAssertEqual(kept.outputs.count, 4)
+        XCTAssertEqual(kept.outputs.count, 2)
     }
 
     /// A track that decodes anyway, by itself or because the sound doesn't leave by HDMI, never runs
@@ -199,36 +175,11 @@ final class ReceiverSoundTests: XCTestCase {
         _ = await open(sound, Self.dolbyPlus, source: ClipSource())
         XCTAssertEqual(kept.outputs.count, 1, "the same stream")
         XCTAssertEqual(Self.seconds(sound.losesNothingFrom), first, "no new opening in the same silence")
-        XCTAssertEqual(sound.lastOpening, .init(reset: false, silence: 0))
         _ = await open(sound, Self.dts)
         XCTAssertEqual(kept.outputs.count, 1)
         XCTAssertGreaterThanOrEqual(Self.seconds(sound.losesNothingFrom) ?? 0, OpeningSilence.afterAnotherFormat, "another format's opening")
-        XCTAssertEqual(sound.lastOpening, .init(reset: false, silence: OpeningSilence.afterAnotherFormat))
         XCTAssertEqual(reset.runs, 1, "a stream that goes on never runs the reset")
-        let counted = sound.counted
-        await close(sound)
-        XCTAssertGreaterThan(counted?.pieces ?? 0, 0)
-        XCTAssertGreaterThanOrEqual(sound.counted?.pieces ?? 0, counted?.pieces ?? 0, "the closed stream's counters still read")
-    }
-
-    /// The host says the receiver went cold (our own decoded sound, the app away from the front): with
-    /// no stream open the carrier is given back at once and the next opening runs the reset; said while
-    /// a stream plays, its close gives the carrier back.
-    func testTheReceiverGoingColdGivesTheCarrierBackAndTheNextOpeningIsCold() async {
-        let sound = sound()
-        _ = await open(sound, Self.dolbyPlus)
-        await close(sound)
-        XCTAssertTrue(carrier.isHeld, "kept after the close")
-        sound.receiverWentCold()
-        eventually("given back") { !carrier.isHeld }
-        _ = await open(sound, Self.dolbyPlus)
-        XCTAssertEqual(sound.lastOpening, .init(reset: true, silence: OpeningSilence.fromCold), "said with no stream open")
-        sound.receiverWentCold()
-        await close(sound)
-        XCTAssertFalse(carrier.isHeld, "given back at the close")
-        _ = await open(sound, Self.dolbyPlus)
-        XCTAssertEqual(sound.lastOpening, .init(reset: true, silence: OpeningSilence.fromCold), "said while a stream played")
-        XCTAssertEqual(reset.runs, 3)
+        XCTAssertTrue(carrier.isHeld)
         await close(sound)
     }
 
@@ -271,7 +222,6 @@ final class ReceiverSoundTests: XCTestCase {
         _ = await (first.value, second.value)
         XCTAssertEqual(reset.runs, 1, "one reset")
         XCTAssertEqual(kept.outputs.count, 1, "one stream")
-        XCTAssertEqual(sound.lastOpening, .init(reset: false, silence: 0), "the second went on in the first's")
         await close(sound)
     }
 
@@ -300,8 +250,7 @@ final class ReceiverSoundTests: XCTestCase {
             let made = Kept()
             let log = StepLog()
             let sound = ReceiverSound(carrier: CarrierHold(session: FakeCarrierSession()), reset: FakeReset(log),
-                                      makeOutput: { made.make(log) }, makeTicks: { made.ticksForNewest() },
-                                      now: { made.clock }, after: { _, work in made.schedule(work) })
+                                      makeOutput: { made.make(log) }, makeTicks: { made.ticksForNewest() })
             let asked = asked
             async let first = sound.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in }
             async let second = sound.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in }
@@ -354,26 +303,6 @@ final class ReceiverSoundTests: XCTestCase {
         XCTAssertFalse(carrier.isHeld)
     }
 
-    /// After a close the carrier is kept, so a title opened soon opens warm; once the keeping runs out
-    /// it is given back, and the next opening is cold. A keeping that runs out after another stream
-    /// opened lets nothing go.
-    func testTheCarrierIsKeptAfterACloseThenGivenBack() async {
-        let sound = sound()
-        _ = await open(sound, Self.dolbyPlus)
-        await close(sound)
-        XCTAssertTrue(carrier.isHeld, "kept")
-        _ = await open(sound, Self.dolbyPlus)
-        kept.runScheduled()
-        XCTAssertTrue(carrier.isHeld, "a stream opened since: nothing let go")
-        await close(sound)
-        kept.runScheduled()
-        eventually("given back") { !carrier.isHeld }
-        XCTAssertEqual(session.log.steps.last, Self.givenBack)
-        _ = await open(sound, Self.dolbyPlus)
-        XCTAssertEqual(sound.lastOpening, .init(reset: true, silence: OpeningSilence.fromCold), "cold after the carrier went")
-        await close(sound)
-    }
-
     // MARK: - Decoded sound
 
     /// The next load decides to decode: the stream kept open ends on a whole burst before the verdict
@@ -392,7 +321,7 @@ final class ReceiverSoundTests: XCTestCase {
         XCTAssertEqual(verdict, .decodes(.notThisStream(.trueHD)))
         XCTAssertTrue(stoppedFirst, "closed before the verdict came back")
         _ = await open(sound, Self.dolbyPlus)
-        XCTAssertEqual(sound.lastOpening, .init(reset: true, silence: OpeningSilence.fromCold), "decoded sound came between")
+        XCTAssertEqual(reset.runs, 2, "the next opening behind the reset")
         await close(sound)
     }
 

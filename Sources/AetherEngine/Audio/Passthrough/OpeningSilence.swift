@@ -1,12 +1,12 @@
 import Foundation
 
-/// How long a receiver's stream is the track's silence before the track's first burst, by the state the
-/// receiver is in; `ReceiverSound` picks one, from what it last sent and when, and nothing else reads
-/// these. Each heard on a soundbar with counting
-/// clips (2026-12-17, HomeTV's `docs/notes/sound-passthrough-2026-12.md`).
+/// How long a receiver's stream is the track's silence before the track's first burst: from rest (behind
+/// the reset), and on a stream that goes on into another track; `ReceiverSound` picks one and nothing
+/// else reads these. Each heard on a soundbar with counting clips (HomeTV's
+/// `docs/notes/sound-passthrough-2026-12.md`).
 enum OpeningSilence {
-    /// The receiver was sent bursts a short while ago (`staysWarmFor`) and is still in its decoder: two
-    /// seconds of silence were enough there, one at a stream's start was not; three is the safe figure.
+    /// Another track of the same format in another layout, on a stream the receiver is decoding: two
+    /// seconds of silence were enough for a decoding receiver (2026-12-17), three is the safe figure.
     static let warm: TimeInterval = 3
     /// The last bursts were another format's: three seconds of Dolby silence after DTS lost 1.6 s of
     /// the Dolby count behind them.
@@ -18,7 +18,4 @@ enum OpeningSilence {
     /// 1 just fine" (14:14); after the rate asked away and back, the reset, five seconds and the count,
     /// "1-5 again" (14:15). Less than five has not been tried behind it.
     static let fromCold: TimeInterval = 5
-    /// How long since the last burst a receiver still counts as warm: the longest hold heard to come
-    /// back as silence, never static (a minute of zeros).
-    static let staysWarmFor: TimeInterval = 60
 }
