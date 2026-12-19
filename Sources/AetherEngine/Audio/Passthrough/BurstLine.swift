@@ -30,6 +30,8 @@ struct BurstLine {
         let start: Int64
         let bytes: Data
         var dry = false
+        /// The track had more than the carrier holds, and some of it was left out to stay on time.
+        var overran = false
 
         var frames: Int64 { Int64(bytes.count / Carrier.bytesPerFrame) }
     }
@@ -91,7 +93,7 @@ struct BurstLine {
     /// on its place, or the zeros of less than that.
     mutating func next() -> Piece {
         let laid = laying.next(at: position, anchor: anchor, muted: muted, trackMayStart: trackMayStart, reader: &reader)
-        let piece = Piece(start: position, bytes: laid.bytes, dry: laid.dry)
+        let piece = Piece(start: position, bytes: laid.bytes, dry: laid.dry, overran: laid.overran)
         position += piece.frames
         return piece
     }
@@ -110,10 +112,12 @@ protocol BurstLaying {
                        reader: inout TrackReader) -> Laid
 }
 
-/// What a laying lays: the bytes, and whether they are silence for want of the track.
+/// What a laying lays: the bytes, whether they are silence for want of the track, and whether some of
+/// the track was left out because the carrier could not hold it on time.
 struct Laid {
     let bytes: Data
     var dry = false
+    var overran = false
 }
 
 extension BurstLine.Anchor {

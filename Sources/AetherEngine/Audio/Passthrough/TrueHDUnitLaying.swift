@@ -10,9 +10,19 @@ import Foundation
 /// line's part by more than `PassthroughClock.tolerance`, and joined again as after silence. The track
 /// is read a packet ahead of where it plays, and split into its units as it is read. Never
 /// heard: no receiver here decodes TrueHD on this carrier.
+///
+/// The two-channel carrier holds 640 bytes a unit (`MATFramer.roomOnTheCarrier`), about 6.1 Mbit/s of
+/// units once the frames' own codes are counted. A track richer than that for long enough (TrueHD peaks
+/// far higher) would lay its units later and later behind their places, so the sound drifted off the
+/// picture. It never does: where the frames run more than `overrunLimit` past the unit's slot, the
+/// track is left, the slot moved to where the frames are, and the track joined again at its next major
+/// sync on its own place; the units between are silence at their right time, and counted (`overran`).
 struct TrueHDUnitLaying: BurstLaying {
     /// Carrier frames an access unit lasts: 1/1200 s.
     static let unitFrames = Int64(Carrier.rate / 1200)
+    /// How far the frames may run past the unit's slot before the track is left: half a frame, where
+    /// the framer itself stops counting what it owes.
+    static let overrunLimit = Int64(MATFramer.frameBytes / 2 / Carrier.bytesPerFrame)
 
     private var framer = MATFramer(room: MATFramer.roomOnTheCarrier)
     private var silence: SilentTrueHD
@@ -35,13 +45,23 @@ struct TrueHDUnitLaying: BurstLaying {
     mutating func next(at position: Int64, anchor: BurstLine.Anchor?, muted: Bool, trackMayStart: Int64,
                        reader: inout TrackReader) -> Laid {
         var wasDry = false
+        var overran = false
         while finished.isEmpty {
+            // Where the next unit would really play: the burst handed next, and how far into it the
+            // framer has laid.
+            let head = position + Int64(framer.bytesInFrame / Carrier.bytesPerFrame)
+            if inTrack, head - slot > Self.overrunLimit {
+                overran = true
+                leaveTrack()
+                framer.forgetDebt()
+                slot = head
+            }
             let unit = nextUnit(anchor: anchor, muted: muted, trackMayStart: trackMayStart, reader: &reader)
             wasDry = wasDry || dry
             finished += unit.withUnsafeBytes { framer.frames(from: $0) }
             slot += Self.unitFrames
         }
-        return Laid(bytes: IEC61937Packer.matBurst(finished.removeFirst()), dry: wasDry)
+        return Laid(bytes: IEC61937Packer.matBurst(finished.removeFirst()), dry: wasDry, overran: overran)
     }
 
     private mutating func nextUnit(anchor: BurstLine.Anchor?, muted: Bool, trackMayStart: Int64, reader: inout TrackReader) -> Data {

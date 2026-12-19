@@ -103,6 +103,9 @@ final class ReceiverStream: @unchecked Sendable {
         var refused = 0
         /// Pieces laid as silence where the track should have played, for want of its packets.
         var dry = 0
+        /// Pieces where the track had more than the carrier holds and some was left out to stay on time
+        /// (TrueHD past about 6 Mbit/s).
+        var overran = 0
         /// Frames of the track that runs placed where they could no longer be laid (inside the opening,
         /// or inside what the output already held), laid as silence.
         var runLost: Int64 = 0
@@ -327,6 +330,13 @@ final class ReceiverStream: @unchecked Sendable {
     }
 
     private func countDry(_ piece: BurstLine.Piece) {
+        if piece.overran {
+            counters.overran += 1
+            if counters.overran == 1 {
+                EngineLog.emit("[Passthrough] stream: the track has more than the carrier holds at frame \(piece.start); "
+                               + "what does not fit is left out to stay on time", category: .engine)
+            }
+        }
         if piece.dry {
             counters.dry += 1
             if !wasDry {

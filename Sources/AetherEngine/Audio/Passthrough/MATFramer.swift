@@ -66,6 +66,15 @@ struct MATFramer {
     /// Whether units are being laid: from the first major sync after a reset.
     var isLaying: Bool { samplesPerUnit != nil }
 
+    /// Bytes laid into the frame being filled: where the next unit goes, inside it.
+    var bytesInFrame: Int { filled }
+
+    /// What the units owe their room is let go: the line has moved its slot to where the frames
+    /// really are (`TrueHDUnitLaying`), so nothing is caught up behind it.
+    mutating func forgetDebt() {
+        debt = 0
+    }
+
     mutating func reset() {
         frame = [UInt8](repeating: 0, count: Self.frameBytes)
         filled = 0

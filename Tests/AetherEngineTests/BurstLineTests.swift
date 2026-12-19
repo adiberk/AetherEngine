@@ -83,6 +83,8 @@ final class BurstLineTests: XCTestCase {
 
         /// Pieces laid as silence for want of the track.
         private(set) var dry = 0
+        /// Pieces where some of the track was left out because the carrier could not hold it on time.
+        private(set) var overran = 0
 
         init(_ silence: SilentFrames.Silence, source: any TrackSource = ClipSource(), opening: TimeInterval = OpeningSilence.warm) {
             line = BurstLine(silence: silence, source: source, opening: opening)
@@ -97,6 +99,7 @@ final class BurstLineTests: XCTestCase {
                 carrier += piece.bytes
                 ends.append(carrier.count)
                 if piece.dry { dry += 1 }
+                if piece.overran { overran += 1 }
             }
         }
 
@@ -487,5 +490,58 @@ final class BurstLineTests: XCTestCase {
         XCTAssertTrue(order.contains { $0 < resumed } && order.contains { $0 >= resumed }, "the track before the pause and after")
         let decoded = try DecodedSound(.trueHD, read)
         XCTAssertEqual(decoded.samples, read.count * SilentTrueHD.samplesPerUnit, "every unit decoded")
+    }
+
+    /// TrueHD richer than the two-channel carrier holds (units of 1,200 bytes, about 11.5 Mbit/s, against
+    /// 640 bytes of room a unit): every unit of the track laid is laid within half a MAT frame of its
+    /// own place, never drifting later; what does not fit is left out and counted, and the track goes
+    /// on from its major syncs.
+    func testTrueHDRicherThanTheCarrierNeverDriftsOffItsPlaces() throws {
+        let silence = try PassthroughClip.silence("passthrough-truehd.mka", as: .trueHD)
+        let unit = TrueHDUnitLaying.unitFrames
+        let fed = 1200 * 4
+        let units = (0..<fed).map { (Int64($0) * unit, Self.richUnit($0)) }
+        var stream = Stream(silence, source: ClipSource(units), opening: OpeningSilence.warm)
+        let anchor = stream.anchor(film: 0, ahead: stream.line.trackMayStart)
+        stream.line.run(from: anchor)
+        stream.play(OpeningSilence.warm + 3)
+        let reader = BurstReader(stream.carrier)
+        XCTAssertEqual(reader.faults, [])
+        let firstMAT = try XCTUnwrap(reader.bursts.first { $0.dataType == 22 })
+        // A MAT frame's payload less its three codes spans one burst's frames.
+        let payload = Int64(MATFramer.frameBytes - 48)
+        var laid = 0
+        for (read, place) in zip(reader.units, reader.unitPlaces) {
+            guard let index = Self.richIndex(read) else { continue }
+            laid += 1
+            let frame = Int64(firstMAT.start) + Int64(place) / payload * TrueHDUnitLaying.overrunLimit * 2
+                + Int64(place) % payload * TrueHDUnitLaying.overrunLimit * 2 / payload
+            XCTAssertLessThanOrEqual(abs(frame - anchor.place(Int64(index) * unit)), TrueHDUnitLaying.overrunLimit + 2 * unit,
+                                     "unit \(index) laid \(frame - anchor.place(Int64(index) * unit)) frames off its place")
+        }
+        XCTAssertGreaterThan(laid, 1200, "the track laid")
+        XCTAssertLessThan(laid, 3 * 1200, "not all of three seconds fit")
+        XCTAssertGreaterThan(stream.overran, 0, "and that is counted")
+    }
+
+    /// A TrueHD access unit of 1,200 bytes, 40 samples, its timing field counting on; a major sync every
+    /// 24 units; its index written in its body to be found again.
+    private static func richUnit(_ index: Int) -> Data {
+        var unit = [UInt8](repeating: 0, count: 1200)
+        unit[0] = UInt8(600 >> 8)
+        unit[1] = UInt8(600 & 0xFF)
+        let timing = (index * 40) & 0xFFFF
+        unit[2] = UInt8(timing >> 8)
+        unit[3] = UInt8(timing & 0xFF)
+        if index % 24 == 0 { unit.replaceSubrange(4..<8, with: [0xF8, 0x72, 0x6F, 0xBA]) }
+        unit.replaceSubrange(16..<24, with: [0x52, 0x49, 0x43, 0x48, UInt8(index >> 24 & 0xFF), UInt8(index >> 16 & 0xFF),
+                                              UInt8(index >> 8 & 0xFF), UInt8(index & 0xFF)])
+        return Data(unit)
+    }
+
+    private static func richIndex(_ unit: Data) -> Int? {
+        let u = [UInt8](unit)
+        guard u.count == 1200, u[16..<20] == [0x52, 0x49, 0x43, 0x48] else { return nil }
+        return Int(u[20]) << 24 | Int(u[21]) << 16 | Int(u[22]) << 8 | Int(u[23])
     }
 }
