@@ -10,6 +10,14 @@ import CoreMedia
 /// (`overlaps`), never silently summed.
 final class RecordingOutput: ReceiverOutput, @unchecked Sendable {
     private let lock = NSLock()
+    /// Written "output stopped" when it stops, beside whatever else a test writes there.
+    let log: StepLog?
+    let outputClock = CMClockGetHostTimeClock()
+
+    init(log: StepLog? = nil) {
+        self.log = log
+    }
+
     private var clock: Int64 = 0
     private var handed: [(frame: Int64, words: Data)] = []
     private var flushed: (@Sendable (Int64) -> Void)?
@@ -63,7 +71,10 @@ final class RecordingOutput: ReceiverOutput, @unchecked Sendable {
         endAtStart = end
         lock.withLock { started = true }
     }
-    func stop() { lock.withLock { stopped = true } }
+    func stop() {
+        lock.withLock { stopped = true }
+        log?.add("output stopped")
+    }
 
     var pieces: [(frame: Int64, words: Data)] { lock.withLock { handed } }
     /// Where what was handed ends.

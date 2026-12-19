@@ -16,7 +16,7 @@ final class ReceiverResetTests: XCTestCase {
 
     private func reset(_ session: FakeCarrierSession, carrier: CarrierHold? = nil) -> ReceiverReset {
         let log = session.log
-        return ReceiverReset(carrier: carrier ?? CarrierHold(session: session), atmos: 4, settle: 2, clip: Clip(log),
+        return ReceiverReset(carrier: carrier ?? CarrierHold(session: session), clip: Clip(log),
                              wait: { log.add("wait \($0)") })
     }
 

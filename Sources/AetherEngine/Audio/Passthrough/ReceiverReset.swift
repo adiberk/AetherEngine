@@ -33,33 +33,28 @@ final class ReceiverReset: ReceiverResetting {
     static let settle: TimeInterval = 2
 
     private let carrier: CarrierHold
-    private let atmosFor: TimeInterval
-    private let settleFor: TimeInterval
     private let clip: any SilentAtmosPlaying
     private let wait: @Sendable (TimeInterval) async -> Void
 
-    init(carrier: CarrierHold, atmos: TimeInterval = ReceiverReset.atmos, settle: TimeInterval = ReceiverReset.settle,
-         clip: any SilentAtmosPlaying = SilentAtmosLoop(),
+    init(carrier: CarrierHold, clip: any SilentAtmosPlaying = SilentAtmosLoop(),
          wait: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
         self.carrier = carrier
-        atmosFor = atmos
-        settleFor = settle
         self.clip = clip
         self.wait = wait
     }
 
     func run() async {
-        EngineLog.emit("[Passthrough] receiver reset: begins (silent Atmos \(atmosFor) s, the carrier's rate, \(settleFor) s to settle)",
+        EngineLog.emit("[Passthrough] receiver reset: begins (silent Atmos \(Self.atmos) s, the carrier's rate, \(Self.settle) s to settle)",
                        category: .engine)
         carrier.readyForReset()
         await clip.start()
         EngineLog.emit("[Passthrough] receiver reset: silent Atmos playing", category: .engine)
-        await wait(atmosFor)
+        await wait(Self.atmos)
         await clip.stop()
-        EngineLog.emit("[Passthrough] receiver reset: silent Atmos stopped after \(atmosFor) s", category: .engine)
+        EngineLog.emit("[Passthrough] receiver reset: silent Atmos stopped after \(Self.atmos) s", category: .engine)
         carrier.askRate()
-        await wait(settleFor)
-        EngineLog.emit("[Passthrough] receiver reset: settled \(settleFor) s, done", category: .engine)
+        await wait(Self.settle)
+        EngineLog.emit("[Passthrough] receiver reset: settled \(Self.settle) s, done", category: .engine)
     }
 }
 

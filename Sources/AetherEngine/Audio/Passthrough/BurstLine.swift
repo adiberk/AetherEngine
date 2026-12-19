@@ -52,12 +52,12 @@ struct BurstLine {
     }
 
     /// The track plays, placed by `anchor`, from the next piece on: a run, a resume, or a seek's landing.
-    /// Answers how many frames of the track it places inside the opening, still to be laid: those play
-    /// as silence, the track joining where the opening ends.
+    /// Answers how many frames of the track it places where they can no longer be laid (inside the
+    /// opening, or before the next piece): those play as silence, the track joining where it can.
     @discardableResult
     mutating func run(from anchor: Anchor) -> Int64 {
         self.anchor = anchor
-        return max(0, trackMayStart - max(anchor.stream, position))
+        return max(0, max(trackMayStart, position) - anchor.stream)
     }
 
     /// Another track in the same silence (another sound track of the same format and layout, the next

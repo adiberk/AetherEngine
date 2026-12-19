@@ -18,6 +18,34 @@ protocol ReceiverOutput: AnyObject, Sendable {
     /// Starts the clock at frame 0, once, with the first lead already handed.
     func start()
     func stop()
+    /// The clock the output plays on, for a picture to follow (`AVPlayer.sourceClock`).
+    var outputClock: CMClock { get }
+}
+
+/// What makes the stream's feed look: a timer on the stream's queue on a device (`TimerTicks`), the
+/// test's own hand in the tests.
+protocol FeedTicks: AnyObject, Sendable {
+    /// Calls `look` on `queue` every `every` seconds until `stop()`.
+    func start(on queue: DispatchQueue, every: TimeInterval, _ look: @escaping @Sendable () -> Void)
+    func stop()
+}
+
+/// The feed's looks on a device: a timer on the stream's own queue.
+final class TimerTicks: FeedTicks, @unchecked Sendable {
+    private var timer: DispatchSourceTimer?
+
+    func start(on queue: DispatchQueue, every: TimeInterval, _ look: @escaping @Sendable () -> Void) {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + every, repeating: every, leeway: .milliseconds(2))
+        timer.setEventHandler(handler: look)
+        timer.resume()
+        self.timer = timer
+    }
+
+    func stop() {
+        timer?.cancel()
+        timer = nil
+    }
 }
 
 /// What an output says to a piece handed to it.
@@ -36,9 +64,11 @@ enum ReceiverOutputAnswer: Equatable, Sendable {
 /// words (run, hold, mute, another track or silence) go to the line through it; a run's anchor is given in host time and placed on the stream's
 /// clock here, once that clock runs. After a close they change nothing.
 ///
-/// It says when the track may start (`trackMayStart`, a host time) and, once, that the opening is over;
-/// a run said before then is laid from where the opening ends, and what of the track that leaves out is
-/// counted and logged, never lost unsaid.
+/// It says the earliest host time from which a run loses nothing (`losesNothingFrom`: past the opening
+/// and past what the output already holds) and, once, that the opening is over; a run placed sooner is
+/// laid from where it can be, and what of the track that leaves out is counted and logged, never lost
+/// unsaid. An output that takes nothing, or whose clock stands, for `stuckAfter` fails the stream as a
+/// failed renderer does, so the title goes to decoded sound rather than playing silent.
 ///
 /// Counts what a listener can't see: the pieces and frames handed over, the looks that found less than
 /// a piece waiting (a starving feed is a hole), the flushes the system made, and the pieces laid as
@@ -47,7 +77,7 @@ enum ReceiverOutputAnswer: Equatable, Sendable {
 /// (`closeNow()`). A failed output closes the stream and is told once.
 ///
 /// Every call is safe from any thread but the stream's own queue; what it tells (`Event`, `close`'s
-/// `done`) comes on the `callbacks` queue given at `init`, so it may call into it.
+/// `done`) comes on the `events` queue given at `init`, so it may call into it.
 final class ReceiverStream: @unchecked Sendable {
     /// What the stream tells its owner.
     enum Event: Equatable, Sendable {
@@ -73,8 +103,9 @@ final class ReceiverStream: @unchecked Sendable {
         var refused = 0
         /// Pieces laid as silence where the track should have played, for want of its packets.
         var dry = 0
-        /// Frames of the track that runs placed inside the opening, laid as silence.
-        var insideOpening: Int64 = 0
+        /// Frames of the track that runs placed where they could no longer be laid (inside the opening,
+        /// or inside what the output already held), laid as silence.
+        var runLost: Int64 = 0
     }
 
     /// How far ahead of the clock the feed keeps the output: far enough that a busy app never starves
@@ -82,9 +113,16 @@ final class ReceiverStream: @unchecked Sendable {
     static let lead: TimeInterval = 0.2
     /// How often the feed looks.
     static let look: TimeInterval = 0.02
+    /// How long an output may take nothing it is offered, or stand with its clock still, before the
+    /// stream fails: the receiver goes silent three seconds at any missing burst, so past two seconds the
+    /// title would play silent.
+    static let stuckAfter: TimeInterval = 2
+    /// `stuckAfter` in looks.
+    static let stuckLooks = Int(stuckAfter / look)
 
     private let queue = DispatchQueue(label: "aether.passthrough.receiver-stream", qos: .userInteractive)
-    private let callbacks: DispatchQueue
+    private let events: DispatchQueue
+    private let ticks: any FeedTicks
     private let tell: @Sendable (Event) -> Void
     private let output: any ReceiverOutput
     private var line: BurstLine
@@ -96,13 +134,15 @@ final class ReceiverStream: @unchecked Sendable {
     private var owed: [BurstLine.Piece] = []
     /// Whether the first owed piece was refused already, so it is counted once.
     private var firstOwedRefused = false
-    private var timer: DispatchSourceTimer?
     private var closing: (@Sendable () -> Void)?
     private var closed = false
     private var wasThin = false
     private var wasLate = false
     private var wasDry = false
     private var openingOverTold = false
+    /// Looks in a row that found the output taking nothing it was offered, or its clock standing.
+    private var stalledLooks = 0
+    private var lastClock: Int64?
     /// The last piece's length: what a look should find waiting at the least.
     private var pieceFrames: Int64 = 0
     private var counters = Counters()
@@ -111,11 +151,12 @@ final class ReceiverStream: @unchecked Sendable {
     private var unplacedRun: (film: Int64, hostTime: CMTime)?
 
     /// A stream of `source`'s track that opens with `silence` for `opening` seconds (`OpeningSilence`),
-    /// on `output`; what it tells goes to `tell`, on `callbacks`.
+    /// on `output`, its feed looking at `ticks`; what it tells goes to `tell`, on `events`.
     init(silence: SilentFrames.Silence, source: any TrackSource, opening: TimeInterval,
-         output: any ReceiverOutput, callbacks: DispatchQueue, tell: @escaping @Sendable (Event) -> Void) {
+         output: any ReceiverOutput, ticks: any FeedTicks, events: DispatchQueue, tell: @escaping @Sendable (Event) -> Void) {
         self.output = output
-        self.callbacks = callbacks
+        self.ticks = ticks
+        self.events = events
         self.tell = tell
         line = BurstLine(silence: silence, source: source, opening: opening)
         output.onSystemFlush { [weak self] frame in
@@ -126,18 +167,14 @@ final class ReceiverStream: @unchecked Sendable {
                        category: .engine)
     }
 
-    /// Fills the first `lead`, starts the output's clock, then looks every `look` seconds.
+    /// Fills the first `lead`, starts the output's clock, then looks at every tick.
     func start() {
         queue.sync {
             look()
             guard !closed else { return }
             output.start()
             placeRun()
-            let timer = DispatchSource.makeTimerSource(queue: queue)
-            timer.schedule(deadline: .now() + Self.look, repeating: Self.look, leeway: .milliseconds(2))
-            timer.setEventHandler { [weak self] in self?.look() }
-            timer.resume()
-            self.timer = timer
+            ticks.start(on: queue, every: Self.look) { [weak self] in self?.look() }
         }
     }
 
@@ -168,10 +205,14 @@ final class ReceiverStream: @unchecked Sendable {
         }
     }
 
-    /// The host time from which a run loses nothing to the opening; nil until the clock runs.
-    var trackMayStart: CMTime? {
-        queue.sync { output.hostTime(atFrame: line.trackMayStart) }
+    /// The earliest host time from which a run loses nothing: past the opening and past what the
+    /// output already holds; nil until the clock runs.
+    var losesNothingFrom: CMTime? {
+        queue.sync { output.hostTime(atFrame: max(line.trackMayStart, line.position)) }
     }
+
+    /// The clock the output plays on, for the picture to follow.
+    var pictureClock: CMClock { output.outputClock }
 
     /// The film is at `film` at `hostTime`: placed on the stream's clock now if it runs, else as it starts.
     func run(film: CMTime, atHostTime hostTime: CMTime) {
@@ -192,11 +233,11 @@ final class ReceiverStream: @unchecked Sendable {
     private func placeRun() {
         guard let run = unplacedRun, let stream = output.frame(atHostTime: run.hostTime) else { return }
         unplacedRun = nil
-        let inside = line.run(from: BurstLine.Anchor(film: run.film, stream: stream))
-        guard inside > 0 else { return }
-        counters.insideOpening += inside
-        EngineLog.emit("[Passthrough] stream: a run placed \(inside * 1000 / Int64(Carrier.rate)) ms of the track inside the opening; "
-                       + "they play as silence, the track joining where the opening ends", category: .engine)
+        let lost = line.run(from: BurstLine.Anchor(film: run.film, stream: stream))
+        guard lost > 0 else { return }
+        counters.runLost += lost
+        EngineLog.emit("[Passthrough] stream: a run placed \(lost * 1000 / Int64(Carrier.rate)) ms of the track where it could no "
+                       + "longer be laid (the opening, or what the output held); they play as silence", category: .engine)
     }
 
     var counted: Counters { queue.sync { counters } }
@@ -207,7 +248,7 @@ final class ReceiverStream: @unchecked Sendable {
     /// ends on a whole burst; then `done`, on `callbacks`. Closed already, `done` comes at once.
     func close(_ done: @escaping @Sendable () -> Void) {
         queue.sync {
-            guard !closed else { return callbacks.async(execute: done) }
+            guard !closed else { return events.async(execute: done) }
             closing = done
             look()
         }
@@ -220,12 +261,6 @@ final class ReceiverStream: @unchecked Sendable {
 
     // MARK: - The feed
 
-    /// One look now, as the feed's timer makes them. Only the tests call it: a stream they never start
-    /// looks only when they say, so what it hands is the same every run.
-    func feed() {
-        queue.sync { look() }
-    }
-
     /// What has played is let go, and pieces are handed until the output holds `lead` ahead of its
     /// clock: what is owed first, then the line's next. Closing, nothing is handed, and the output stops
     /// once the clock is past the last.
@@ -236,12 +271,17 @@ final class ReceiverStream: @unchecked Sendable {
         handed.removeAll { $0.start + $0.frames <= clock }
         if !openingOverTold, output.hostTime(atFrame: clock) != nil, clock >= line.trackMayStart {
             openingOverTold = true
-            callbacks.async { [tell] in tell(.openingOver) }
+            events.async { [tell] in tell(.openingOver) }
         }
         if closing != nil {
             if clock >= line.position { finish("on a whole burst") }
             return
         }
+        let clockMoved = lastClock.map { clock != $0 } ?? true
+        lastClock = clock
+        var wanted = false
+        var took = false
+        defer { stalled(wanted: wanted, took: took, clockMoved: clockMoved, at: clock) }
         let ahead = (owed.first?.start ?? line.position) - clock
         let thin = counters.pieces > 0 && ahead < pieceFrames
         if thin {
@@ -252,6 +292,7 @@ final class ReceiverStream: @unchecked Sendable {
         }
         wasThin = thin
         while !owed.isEmpty || line.position < clock + leadFrames {
+            wanted = true
             let wasOwed = !owed.isEmpty
             let piece = wasOwed ? owed.removeFirst() : line.next()
             let refusedBefore = wasOwed && firstOwedRefused
@@ -262,6 +303,7 @@ final class ReceiverStream: @unchecked Sendable {
             }
             switch output.enqueue(piece.bytes, at: piece.start) {
             case .taken:
+                took = true
                 wasLate = false
                 countDry(piece)
                 handed.append(piece)
@@ -289,7 +331,7 @@ final class ReceiverStream: @unchecked Sendable {
             counters.dry += 1
             if !wasDry {
                 EngineLog.emit("[Passthrough] stream dry: the track had nothing to lay at frame \(piece.start)", category: .engine)
-                callbacks.async { [tell] in tell(.dry) }
+                events.async { [tell] in tell(.dry) }
             }
         }
         wasDry = piece.dry
@@ -300,6 +342,20 @@ final class ReceiverStream: @unchecked Sendable {
     /// hear the tail of a burst with no preamble. A piece starting where the clock stands is in time:
     /// before `start()` the clock rests at 0, where the first piece starts. The one rule for the feed,
     /// a piece owed, and a flush.
+    /// Counts a look that offered and had nothing taken, or found the clock where it was, and fails the
+    /// stream once `stuckLooks` come in a row; a look that hands a piece with the clock moving clears it.
+    private func stalled(wanted: Bool, took: Bool, clockMoved: Bool, at clock: Int64) {
+        guard !closed else { return }
+        guard (wanted && !took) || !clockMoved else {
+            stalledLooks = 0
+            return
+        }
+        stalledLooks += 1
+        if stalledLooks >= Self.stuckLooks {
+            fail("stuck: the output took nothing, or its clock stood at frame \(clock), for \(Self.stuckAfter) s")
+        }
+    }
+
     private static func mayHand(_ piece: BurstLine.Piece, at clock: Int64) -> Bool {
         piece.start >= clock
     }
@@ -338,18 +394,17 @@ final class ReceiverStream: @unchecked Sendable {
         guard !closed else { return }
         EngineLog.emit("[Passthrough] stream: the output failed: \(why)", category: .engine)
         finish("as its output failed")
-        callbacks.async { [tell] in tell(.failed(why)) }
+        events.async { [tell] in tell(.failed(why)) }
     }
 
     private func finish(_ how: String) {
         guard !closed else { return }
         closed = true
-        timer?.cancel()
-        timer = nil
+        ticks.stop()
         output.stop()
         if let closing {
             self.closing = nil
-            callbacks.async(execute: closing)
+            events.async(execute: closing)
         }
         EngineLog.emit("[Passthrough] stream closed \(how): \(counters.pieces) pieces, \(counters.frames) frames, "
                        + "\(counters.thin) thin, \(counters.late) late, \(counters.systemFlushes) flushed by the system, "
@@ -365,10 +420,25 @@ final class RendererOutput: ReceiverOutput, @unchecked Sendable {
     private var flushObserver: NSObjectProtocol?
     private let lock = NSLock()
     private var running = false
+    /// The device's audio output clock, which the synchronizer runs on once an audio renderer is on it.
+    let outputClock: CMClock
 
     init() {
         renderer.allowedAudioSpatializationFormats = []
         synchronizer.addRenderer(renderer)
+        outputClock = Self.audioClock()
+    }
+
+    private static func audioClock() -> CMClock {
+        #if os(macOS)
+        return CMClockGetHostTimeClock()
+        #else
+        var made: CMClock?
+        guard CMAudioClockCreate(allocator: kCFAllocatorDefault, clockOut: &made) == noErr, let made else {
+            return CMClockGetHostTimeClock()
+        }
+        return made
+        #endif
     }
 
     func start() {
