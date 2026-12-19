@@ -91,9 +91,9 @@ enum StreamVerdict: Equatable, Sendable {
 extension AudioPassthrough {
     /// The one verdict for a track on the receiver's stream, asked at every build of its title, the
     /// engine's own rebuilds included: what the track itself decides (`trackVerdict(for:)`), then, while
-    /// the sound leaves by HDMI, the session taking the carrier (`PassthroughCarrier.holdForStream()`).
+    /// the sound leaves by HDMI, the session taking the carrier (`CarrierHold.holdForStream()`).
     /// The carrier is asked last, so a track that will decode anyway never writes the session.
-    func verdict(for track: PassthroughTrack, carrier: PassthroughCarrier) -> StreamVerdict {
+    func verdict(for track: PassthroughTrack, carrier: CarrierHold) -> StreamVerdict {
         let verdict = trackVerdict(for: track)
         guard case .sends = verdict else { return verdict }
         if case .refused(let why) = carrier.holdForStream() { return .decodes(why) }

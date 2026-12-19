@@ -14,9 +14,9 @@ final class ReceiverResetTests: XCTestCase {
         func stop() { log.add("atmos stop") }
     }
 
-    private func reset(_ session: FakeCarrierSession, carrier: PassthroughCarrier? = nil) -> ReceiverReset {
+    private func reset(_ session: FakeCarrierSession, carrier: CarrierHold? = nil) -> ReceiverReset {
         let log = session.log
-        return ReceiverReset(carrier: carrier ?? PassthroughCarrier(session: session), atmos: 4, settle: 2, clip: Clip(log),
+        return ReceiverReset(carrier: carrier ?? CarrierHold(session: session), atmos: 4, settle: 2, clip: Clip(log),
                              wait: { log.add("wait \($0)") })
     }
 
@@ -51,10 +51,10 @@ final class ReceiverResetTests: XCTestCase {
     /// What the session had before the reset's first write is what a release puts back.
     func testAReleaseAfterTheResetPutsBackWhatWasThereBefore() async {
         let session = FakeCarrierSession()
-        let carrier = PassthroughCarrier(session: session)
+        let carrier = CarrierHold(session: session)
         await reset(session, carrier: carrier).run()
         XCTAssertEqual(carrier.hold(), .held)
-        carrier.release()
+        carrier.giveBack()
         XCTAssertEqual(session.preferredSampleRate, 48_000)
         XCTAssertEqual(session.preferredOutputNumberOfChannels, 6)
         XCTAssertTrue(session.supportsMultichannelContent)

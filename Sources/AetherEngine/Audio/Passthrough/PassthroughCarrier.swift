@@ -3,112 +3,81 @@ import Foundation
 import AVFAudio
 #endif
 
-/// The session the carrier writes: the shared `AVAudioSession` on a device, a fake in the tests.
-protocol CarrierSession: AnyObject {
-    var preferredSampleRate: Double { get }
-    var preferredOutputNumberOfChannels: Int { get }
-    var supportsMultichannelContent: Bool { get }
-    var sampleRate: Double { get }
-    var outputNumberOfChannels: Int { get }
-    var maximumOutputNumberOfChannels: Int { get }
-    var ioBufferDuration: TimeInterval { get }
-    /// Whether the sound leaves by HDMI and not over AirPlay: the only place bursts may go.
-    var leavesByHDMI: Bool { get }
-    /// Multichannel content off, the rate, the session active, the channels: in that order.
-    func ask(multichannel: Bool, sampleRate: Double, channels: Int?, activate: Bool) throws
-    /// Multichannel content as asked, then the session active: no rate (the receiver's reset).
-    func activate(multichannel: Bool) throws
-    /// The preferred output channel count, 0 for no preference.
-    func preferChannels(_ count: Int) throws
-}
-
-#if os(iOS) || os(tvOS)
-extension AVAudioSession: CarrierSession {
-    var leavesByHDMI: Bool {
-        let ports = currentRoute.outputs.map(\.portType)
-        return ports.contains(.HDMI) && !ports.contains(.airPlay)
-    }
-
-    func ask(multichannel: Bool, sampleRate: Double, channels: Int?, activate: Bool) throws {
-        try setSupportsMultichannelContent(multichannel)
-        try setPreferredSampleRate(sampleRate)
-        if activate { try setActive(true) }
-        if let channels, channels > 0 { try setPreferredOutputNumberOfChannels(channels) }
-    }
-
-    func activate(multichannel: Bool) throws {
-        try setSupportsMultichannelContent(multichannel)
-        try setActive(true)
-    }
-
-    func preferChannels(_ count: Int) throws {
-        try setPreferredOutputNumberOfChannels(count)
-    }
-}
-#endif
-
-/// The output the bursts ride on: the audio session at two channels, 192 kHz, multichannel content
-/// off, so nothing between the engine and HDMI mixes, resamples or wraps the words. One per process,
-/// since the session is.
+/// The old lead-in around a passed-through title, as the two hosts still play it until they move onto
+/// the receiver's stream (`ReceiverSound`), when this file goes whole. The carrier itself (the session
+/// at two channels, 192 kHz) is `CarrierHold`'s; this asks it through `hold()` and `release()` and ends
+/// its lead-in before the carrier is given back.
 ///
-/// The output keeps the first rate it plays at for as long as the link runs, so the carrier is held
-/// for the host's whole use of passthrough (`AetherEngine.holdPassthroughCarrier()`), from before the
-/// first sound, and given back only when the host stops using it (`releasePassthroughCarrier()`):
-/// never between titles, seeks, track changes or engine restarts. A load that passes a track through
-/// asks again (the same values, no change of rate) for its verdict. While it is held every other
-/// track plays as stereo at 192 kHz, and nothing in the engine writes the session's rate, channels or
-/// multichannel setting, nor lets the session go at a teardown.
-///
-/// Around a passed-through title the carrier plays quiet bursts, the lead-in (`startLeadIn(_:)`):
-/// from the moment a load commits a track to passthrough until just before its first burst, and
-/// while it is paused, so the receiver is already decoding when the track's bursts come. Never
+/// Around a passed-through title it plays quiet bursts (`startLeadIn(_:)`): from the moment a load
+/// commits a track to passthrough until just before its first burst, and while it is paused. Never
 /// while anything of the engine renders sound, since the output sums every sound and a burst summed
-/// with anything is noise, and never around anything not passed through.
+/// with anything is noise, and never around anything not passed through. Every change of what the
+/// output carries goes one way (`handOver(to:endingOnly:)`): the lead-in has played its minimum
+/// (`leadInMinimum`, a load's), and then it ends by its cause (`PassthroughHandOver`).
 ///
-/// Every change of what the output carries goes one way (`handOver(to:endingOnly:)`): the lead-in
-/// has played its minimum (`leadInMinimum`, a load's), and then it ends by its cause (`PassthroughHandOver`):
-/// a load's plays on while the host starts and stops at once as the track's sound begins
-/// (`rendering(_:_:what:)`), so the receiver never meets a silent stretch before a track it hasn't
-/// decoded yet; a pause's ends on the edge of its last whole burst and leaves the output before the track
-/// plays on.
+/// Made only by what passes sound through (`shared`): the engine's paths that run for every title
+/// reach it through `made`, nil while nothing has used passthrough, so with passthrough off nothing of
+/// it is made, no observer registered and no quiet output built.
 final class PassthroughCarrier: @unchecked Sendable {
-    #if os(iOS) || os(tvOS)
-    static let shared: PassthroughCarrier = {
-        let carrier = PassthroughCarrier(session: AVAudioSession.sharedInstance(), quietOutput: QuietEngineOutput())
-        let center = NotificationCenter.default
-        _ = center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { _ in
-            carrier.routeChanged()
-        }
-        _ = center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { note in
-            let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init(rawValue:))
-            if type == .began { carrier.setAside("an interruption began") }
-        }
-        return carrier
-    }()
-    #else
-    static let shared = PassthroughCarrier(session: nil)
-    #endif
-
-    enum Verdict: Equatable, Sendable {
-        case held
-        case refused(AudioPassthroughRefusal)
+    /// The host's choices for the lead-in (`AetherEngine.passthroughLeadIn` and its two neighbours),
+    /// kept apart from the carrier so setting them makes nothing.
+    struct Choices: Sendable {
+        var bursts: PassthroughQuiet?
+        var handOver = PassthroughHandOver.byCause
+        var minimum: TimeInterval = 1.5
     }
 
-    /// Whether the session as it reads back carries the bursts. With the Apple TV's Continuous Audio
-    /// Connection on, every sound goes out wrapped in Dolby MAT: the session stays at 48 kHz whatever
-    /// is asked, reports 32 channels and an IO buffer of one MAT frame (960 frames, 20 ms).
-    static func verdict(grantedRate: Double, outputChannels: Int, ioBufferDuration: Double) -> Verdict {
-        if abs(grantedRate - Double(Carrier.rate)) < 1, outputChannels <= Carrier.channels { return .held }
-        if outputChannels >= 32 || abs(ioBufferDuration - 0.020) < 0.0005 {
-            return .refused(.outputWrapsInDolbyMAT)
+    private static let making = NSLock()
+    nonisolated(unsafe) private static var one: PassthroughCarrier?
+    nonisolated(unsafe) private static var chosen = Choices()
+
+    /// The process's lead-in, made at the first use of passthrough with the host's choices, and the
+    /// session's events it needs (the route's, an interruption's) observed from then on.
+    static var shared: PassthroughCarrier {
+        making.withLock {
+            if let one { return one }
+            #if os(iOS) || os(tvOS)
+            let carrier = PassthroughCarrier(carrier: .shared, quietOutput: QuietEngineOutput())
+            let center = NotificationCenter.default
+            _ = center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { _ in
+                carrier.routeChanged()
+            }
+            _ = center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { note in
+                let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init(rawValue:))
+                if type == .began { carrier.setAside("an interruption began") }
+            }
+            #else
+            let carrier = PassthroughCarrier(carrier: .shared)
+            #endif
+            carrier.adopt(chosen)
+            one = carrier
+            return carrier
         }
-        return .refused(.outputRefused(sampleRate: Int(grantedRate), channels: outputChannels))
     }
 
-    private let session: (any CarrierSession)?
+    /// The process's lead-in if passthrough has made it.
+    static var made: PassthroughCarrier? { making.withLock { one } }
+
+    /// The host's lead-in choices; set, they reach the lead-in if it is made, and make nothing.
+    static var choices: Choices {
+        get { making.withLock { chosen } }
+        set {
+            let carrier = making.withLock { () -> PassthroughCarrier? in
+                chosen = newValue
+                return one
+            }
+            carrier?.adopt(newValue)
+        }
+    }
+
+    private func adopt(_ choices: Choices) {
+        leadInBursts = choices.bursts
+        handOverWay = choices.handOver
+        leadInMinimum = choices.minimum
+    }
+
+    private let carrier: CarrierHold
     private let lock = NSLock()
-    /// What the session had before the first hold: what a release puts back.
-    private var before: (rate: Double, channels: Int, multichannel: Bool)?
     private let quietOutput: (any QuietOutput)?
     private var leadInChoice: PassthroughQuiet?
     private var way = PassthroughHandOver.byCause
@@ -138,13 +107,13 @@ final class PassthroughCarrier: @unchecked Sendable {
     private var outputTurn = 0
     private let now: @Sendable () -> Date
 
-    init(session: (any CarrierSession)?, quietOutput: (any QuietOutput)? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
-        self.session = session
+    init(carrier: CarrierHold, quietOutput: (any QuietOutput)? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.carrier = carrier
         self.quietOutput = quietOutput
         self.now = now
     }
 
-    var isHeld: Bool { lock.withLock { before != nil } }
+    var isHeld: Bool { carrier.isHeld }
 
     // MARK: - The lead-in
 
@@ -194,8 +163,8 @@ final class PassthroughCarrier: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if let format { leadInFormat = format }
-        guard let choice = leadInChoice, let format = leadInFormat, before != nil, let quietOutput else { return false }
-        guard session?.leavesByHDMI != false else {
+        guard let choice = leadInChoice, let format = leadInFormat, carrier.isHeld, let quietOutput else { return false }
+        guard carrier.leavesByHDMI else {
             EngineLog.emit("[Passthrough] no lead-in for a \(cause.rawValue): the sound doesn't leave by HDMI", category: .engine)
             return false
         }
@@ -312,7 +281,7 @@ final class PassthroughCarrier: @unchecked Sendable {
 
     /// The route changed: off HDMI, the lead-in stops and none plays until it is back.
     func routeChanged() {
-        guard session?.leavesByHDMI == false else { return }
+        guard !carrier.leavesByHDMI else { return }
         setAside("the sound left HDMI")
     }
 
@@ -383,131 +352,18 @@ final class PassthroughCarrier: @unchecked Sendable {
         EngineLog.emit("[Passthrough] lead-in \(leadIn.kind.rawValue) stopped: \(why)", category: .engine)
     }
 
-    /// Holds the carrier, or says why the output refused it (and puts back what it had changed). Held
-    /// already, it asks for the same values again, which changes nothing the output plays at.
-    func hold() -> Verdict {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let session else { return .refused(.noAudioSession) }
-        let wasHeld = before != nil
-        noteBefore(session)
-        do {
-            try session.ask(multichannel: false, sampleRate: Double(Carrier.rate), channels: Carrier.channels, activate: true)
-        } catch {
-            EngineLog.emit("[Passthrough] the session refused the carrier: \(error)", category: .engine)
-        }
-        let verdict = Self.verdict(grantedRate: session.sampleRate, outputChannels: session.outputNumberOfChannels,
-                                   ioBufferDuration: session.ioBufferDuration)
-        EngineLog.emit("[Passthrough] carrier \(wasHeld ? "asked again" : "asked"): rate=\(Int(session.sampleRate)) "
-                       + "channels=\(session.outputNumberOfChannels) of \(session.maximumOutputNumberOfChannels) "
-                       + "io=\(String(format: "%.4f", session.ioBufferDuration)) -> \(verdict)", category: .engine)
-        if case .refused = verdict { putBack(session) }
+    /// The carrier for a lead-in load (`CarrierHold.hold()`); refused, the lead-in ends and the
+    /// carrier is given back, so nothing is left changed.
+    func hold() -> CarrierHold.Verdict {
+        let verdict = carrier.hold()
+        if case .refused = verdict { release() }
         return verdict
     }
 
-    /// The carrier for the receiver's stream: `hold()`, asked only while the sound leaves by HDMI. The
-    /// HDMI port's channel count decides nothing (rule 3 of HomeTV's `docs/plans/passthrough-one-stream.md`,
-    /// 2026-12-19): it read six with bursts decoding after the receiver's reset, and two with the link
-    /// stuck by the rate. The lead-in's loads still ask `hold()` alone, which reads no route; the two
-    /// become one when the lead-in goes (piece 5).
-    func holdForStream() -> Verdict {
-        if let session, !session.leavesByHDMI {
-            EngineLog.emit("[Passthrough] carrier not asked: the sound doesn't leave by HDMI", category: .engine)
-            return .refused(.notHDMI)
-        }
-        return hold()
-    }
-
-    /// Whether the sound leaves by HDMI, the only place bursts may go; false with no session. Read
-    /// without the carrier's lock, as `holdForStream()` reads it: a route read takes its own time.
-    var leavesByHDMI: Bool { session?.leavesByHDMI ?? false }
-
-    // MARK: - The receiver's reset (`ReceiverReset`), whose every write to the session is made here
-
-    /// The reset's steps before its silent Atmos: multichannel content off, the session active, and no
-    /// channel preference, two asked first while the session reads another count (as upstream's
-    /// `settleOnTransportChannels`, then `clearChannelPreference`). What the session had is noted first,
-    /// as a hold notes it, so a release puts it back.
-    func readyForReset() {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let session else { return }
-        noteBefore(session)
-        do {
-            try session.activate(multichannel: false)
-        } catch {
-            EngineLog.emit("[Passthrough] receiver reset: the session refused multichannel off or activation: \(error)", category: .engine)
-        }
-        clearChannelPreference(session)
-        let read = session.outputNumberOfChannels
-        if read != Carrier.channels {
-            do {
-                try session.preferChannels(Carrier.channels)
-            } catch {
-                EngineLog.emit("[Passthrough] receiver reset: \(Carrier.channels) channels refused: \(error)", category: .engine)
-            }
-            let asked = session.outputNumberOfChannels
-            clearChannelPreference(session)
-            EngineLog.emit("[Passthrough] receiver reset: the session read \(read) channels, \(asked) with \(Carrier.channels) asked, "
-                           + "\(session.outputNumberOfChannels) with no preference", category: .engine)
-        } else {
-            EngineLog.emit("[Passthrough] receiver reset: the session active, multichannel off, \(read) channels, no preference",
-                           category: .engine)
-        }
-    }
-
-    /// The reset's carrier rate, asked after its silent Atmos and before it settles: the rate alone,
-    /// through the same ask as a hold, so the session's rate has this one writer. The stream's hold then
-    /// asks the same rate again, with its two channels.
-    func askRate() {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let session else { return }
-        noteBefore(session)
-        do {
-            try session.ask(multichannel: false, sampleRate: Double(Carrier.rate), channels: nil, activate: false)
-        } catch {
-            EngineLog.emit("[Passthrough] receiver reset: the session refused the carrier's rate: \(error)", category: .engine)
-        }
-        EngineLog.emit("[Passthrough] receiver reset: the carrier's rate asked, \(Int(session.sampleRate)) granted", category: .engine)
-    }
-
-    /// Caller holds `lock`. What the session had before the first write of ours: what a release puts back.
-    private func noteBefore(_ session: any CarrierSession) {
-        guard before == nil else { return }
-        before = (session.preferredSampleRate, session.preferredOutputNumberOfChannels, session.supportsMultichannelContent)
-    }
-
-    /// Caller holds `lock`. No channel preference, if there is one.
-    private func clearChannelPreference(_ session: any CarrierSession) {
-        let now = session.preferredOutputNumberOfChannels
-        guard now != 0 else { return }
-        do {
-            try session.preferChannels(0)
-        } catch {
-            EngineLog.emit("[Passthrough] receiver reset: the channel preference \(now) not cleared: \(error)", category: .engine)
-        }
-    }
-
-    /// Gives the carrier back, if it is held: the rate, channels and multichannel setting from before.
+    /// The lead-in ends at once, then the carrier is given back.
     func release() {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let session, before != nil else { return }
-        putBack(session)
-        EngineLog.emit("[Passthrough] carrier given back", category: .engine)
-    }
-
-    /// Caller holds `lock`.
-    private func putBack(_ session: any CarrierSession) {
-        guard let before else { return }
-        endLocked("the carrier is no longer held", playingOut: false)
-        self.before = nil
-        do {
-            try session.ask(multichannel: before.multichannel, sampleRate: before.rate, channels: before.channels, activate: false)
-        } catch {
-            EngineLog.emit("[Passthrough] putting the session back failed: \(error)", category: .engine)
-        }
+        lock.withLock { endLocked("the carrier is no longer held", playingOut: false) }
+        carrier.giveBack()
     }
 }
 

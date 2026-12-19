@@ -59,7 +59,7 @@ final class ReceiverSoundTests: XCTestCase {
     /// can go.
     private func sound() -> ReceiverSound {
         let (kept, log) = (kept, session.log)
-        return ReceiverSound(carrier: PassthroughCarrier(session: session), reset: reset,
+        return ReceiverSound(carrier: CarrierHold(session: session), reset: reset,
                              makeOutput: { log.add("output"); return kept.make() }, now: { kept.clock })
     }
 
@@ -191,7 +191,7 @@ final class ReceiverSoundTests: XCTestCase {
         let session = RouteCountingSession()
         let made = Kept()
         let fake = FakeReset(StepLog())
-        let sound = ReceiverSound(carrier: PassthroughCarrier(session: session), reset: fake, makeOutput: { made.make() }, now: { made.clock })
+        let sound = ReceiverSound(carrier: CarrierHold(session: session), reset: fake, makeOutput: { made.make() }, now: { made.clock })
         let asked = asked
         fake.shutGate()
         let first = Task { await sound.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in } }
@@ -268,7 +268,7 @@ final class ReceiverSoundTests: XCTestCase {
     func testTwoOpensAtOnceMakeOneStream() async {
         for round in 0 ..< 1000 {
             let made = Kept()
-            let carrier = PassthroughCarrier(session: MeetingSession())
+            let carrier = CarrierHold(session: MeetingSession())
             let sound = ReceiverSound(carrier: carrier, reset: FakeReset(StepLog()), makeOutput: { made.make() }, now: { made.clock })
             let asked = asked
             async let first = sound.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in }

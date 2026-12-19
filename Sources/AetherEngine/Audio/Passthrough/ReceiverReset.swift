@@ -20,7 +20,7 @@ protocol ReceiverResetting: Sendable {
 /// (`Resources/silent-atmos.mp4`) looped for `atmos` seconds and let go, the carrier's rate asked, then
 /// `settle` seconds. The stream opens behind it, its two channels asked with the carrier's hold.
 ///
-/// Every write to the session goes through the carrier (`PassthroughCarrier.readyForReset()`,
+/// Every write to the session goes through the carrier (`CarrierHold.readyForReset()`,
 /// `askRate()`), so the session's rate has one writer, and a release puts back what the session had
 /// before the reset. `ReceiverSound` runs it when a stream opens from rest and the receiver is not
 /// warm; nothing else does.
@@ -32,13 +32,13 @@ final class ReceiverReset: ReceiverResetting {
     /// as heard.
     static let settle: TimeInterval = 2
 
-    private let carrier: PassthroughCarrier
+    private let carrier: CarrierHold
     private let atmosFor: TimeInterval
     private let settleFor: TimeInterval
     private let clip: any SilentAtmosPlaying
     private let wait: @Sendable (TimeInterval) async -> Void
 
-    init(carrier: PassthroughCarrier, atmos: TimeInterval = ReceiverReset.atmos, settle: TimeInterval = ReceiverReset.settle,
+    init(carrier: CarrierHold, atmos: TimeInterval = ReceiverReset.atmos, settle: TimeInterval = ReceiverReset.settle,
          clip: any SilentAtmosPlaying = SilentAtmosLoop(),
          wait: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
         self.carrier = carrier

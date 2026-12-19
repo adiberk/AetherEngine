@@ -838,7 +838,7 @@ final class NativeAVPlayerHost {
         }
         timeControlObservation = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
             let status = player.timeControlStatus
-            PassthroughCarrier.shared.rendering(soundID, status == .playing, what: "the film's sound")
+            PassthroughCarrier.made?.rendering(soundID, status == .playing, what: "the film's sound")
             let statusStr: String
             switch status {
             case .paused:                          statusStr = "paused"
@@ -1098,7 +1098,7 @@ final class NativeAVPlayerHost {
 
     func tearDown() {
         unloadCurrentItem()
-        PassthroughCarrier.shared.rendering(ObjectIdentifier(self), false, what: "the film's sound")
+        PassthroughCarrier.made?.rendering(ObjectIdentifier(self), false, what: "the film's sound")
     }
 
     /// Retire the outgoing session before the engine subscribes for its successor, without

@@ -69,7 +69,7 @@ final class AudioOutput: @unchecked Sendable {
         if let automaticFlushObserver {
             NotificationCenter.default.removeObserver(automaticFlushObserver)
         }
-        PassthroughCarrier.shared.rendering(ObjectIdentifier(self), false, what: "the software clock")
+        PassthroughCarrier.made?.rendering(ObjectIdentifier(self), false, what: "the software clock")
     }
 
     /// The synchronizer's rate. A stopped clock and a running clock whose timebase has stalled read
@@ -96,14 +96,14 @@ final class AudioOutput: @unchecked Sendable {
         // lead-in over before it (`startAfterLeadIn`, `play()`); one still playing is stopped at once,
         // and none starts while the clock runs.
         if rate != 0 {
-            PassthroughCarrier.shared.rendering(ObjectIdentifier(self), true, what: "the software clock")
+            PassthroughCarrier.made?.rendering(ObjectIdentifier(self), true, what: "the software clock")
         }
         if let host {
             synchronizer.setRate(rate, time: time, atHostTime: host)
         } else {
             synchronizer.setRate(rate, time: time)
         }
-        if rate == 0 { PassthroughCarrier.shared.rendering(ObjectIdentifier(self), false, what: "the software clock") }
+        if rate == 0 { PassthroughCarrier.made?.rendering(ObjectIdentifier(self), false, what: "the software clock") }
     }
 
     /// AE#395: the renderer's own view of its queue, for the diagnostic line: `status/sufficient/error`.

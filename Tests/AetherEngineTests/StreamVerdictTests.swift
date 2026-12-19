@@ -14,7 +14,7 @@ final class StreamVerdictTests: XCTestCase {
     /// A committed clip's own parameters: sent, with its layout's silence, the carrier held.
     func testAConfirmedTrackThatPacksAndHasSilenceIsSentWithItsSilence() throws {
         let session = FakeCarrierSession()
-        let carrier = PassthroughCarrier(session: session)
+        let carrier = CarrierHold(session: session)
         for (clip, format) in [("passthrough-ac3", PassthroughFormat.dolbyDigital), ("passthrough-eac3", .dolbyDigitalPlus),
                                ("passthrough-dtshd", .dts), ("passthrough-truehd", .trueHD)] {
             let track = try PassthroughClip.track(PassthroughClip.url("\(clip).mka"))
@@ -28,7 +28,7 @@ final class StreamVerdictTests: XCTestCase {
     /// written for it.
     func testATrackWithNoSilenceDecodesWithoutAskingTheCarrier() {
         let session = FakeCarrierSession()
-        let carrier = PassthroughCarrier(session: session)
+        let carrier = CarrierHold(session: session)
         XCTAssertEqual(all.choice(codecID: AV_CODEC_ID_TRUEHD, sampleRate: 96_000, profile: 0), .sends(.trueHD), "the lead-in's path sends it")
         XCTAssertEqual(all.verdict(for: track(AV_CODEC_ID_TRUEHD, 96_000), carrier: carrier), .decodes(.notThisStream(.trueHD)))
         XCTAssertEqual(session.asks, 0)
@@ -43,7 +43,7 @@ final class StreamVerdictTests: XCTestCase {
     func testOffHDMITheCarrierIsNeverAsked() {
         let session = FakeCarrierSession()
         session.leavesByHDMI = false
-        let carrier = PassthroughCarrier(session: session)
+        let carrier = CarrierHold(session: session)
         XCTAssertEqual(all.verdict(for: track(AV_CODEC_ID_EAC3), carrier: carrier), .decodes(.notHDMI))
         XCTAssertEqual(session.asks, 0)
         XCTAssertFalse(carrier.isHeld)
@@ -53,6 +53,6 @@ final class StreamVerdictTests: XCTestCase {
     func testTheCarriersRefusalIsTheTracks() {
         let session = FakeCarrierSession()
         session.wrapsInMAT = true
-        XCTAssertEqual(all.verdict(for: track(AV_CODEC_ID_AC3), carrier: PassthroughCarrier(session: session)), .decodes(.outputWrapsInDolbyMAT))
+        XCTAssertEqual(all.verdict(for: track(AV_CODEC_ID_AC3), carrier: CarrierHold(session: session)), .decodes(.outputWrapsInDolbyMAT))
     }
 }

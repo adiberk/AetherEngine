@@ -80,7 +80,7 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
     /// How long a close waits for everything handed to play: twice the lead, and a second.
     static let closeWithin = 2 * ReceiverStream.lead + 1
 
-    private let carrier: PassthroughCarrier
+    private let carrier: CarrierHold
     private let reset: any ReceiverResetting
     /// The silence behind the reset: `OpeningSilence.fromCold`, unless a probe asks another.
     private let fromCold: TimeInterval
@@ -112,7 +112,7 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
 
     /// `reset` is the receiver's reset on `carrier` unless given (the tests' fake); `fromCold` the
     /// silence behind it, `OpeningSilence.fromCold` unless a probe tries another for one launch.
-    init(carrier: PassthroughCarrier, reset: (any ReceiverResetting)? = nil, fromCold: TimeInterval = OpeningSilence.fromCold,
+    init(carrier: CarrierHold, reset: (any ReceiverResetting)? = nil, fromCold: TimeInterval = OpeningSilence.fromCold,
          makeOutput: @escaping @Sendable () -> any ReceiverOutput = { RendererOutput() },
          now: @escaping @Sendable () -> Date = { Date() }) {
         self.carrier = carrier

@@ -272,44 +272,14 @@ final class IEC61937PackerTests: XCTestCase {
 
     // MARK: - The carrier and the clock
 
-    func testTheCarrierIsRefusedWhenEverythingGoesOutAsDolbyMAT() {
-        XCTAssertEqual(PassthroughCarrier.verdict(grantedRate: 192_000, outputChannels: 2, ioBufferDuration: 0.0053), .held)
-        XCTAssertEqual(PassthroughCarrier.verdict(grantedRate: 48_000, outputChannels: 32, ioBufferDuration: 0.0200), .refused(.outputWrapsInDolbyMAT))
-        XCTAssertEqual(PassthroughCarrier.verdict(grantedRate: 96_000, outputChannels: 2, ioBufferDuration: 0.0107),
-                       .refused(.outputRefused(sampleRate: 96_000, channels: 2)))
-    }
-
-    func testTheCarrierIsHeldUntilItIsGivenBackAndAskingAgainChangesNothing() {
-        let session = FakeCarrierSession()
-        let carrier = PassthroughCarrier(session: session)
-        XCTAssertEqual(carrier.hold(), .held)
-        XCTAssertTrue(carrier.isHeld)
-        XCTAssertEqual(session.sampleRate, 192_000)
-        XCTAssertEqual(session.outputNumberOfChannels, 2)
-        XCTAssertFalse(session.supportsMultichannelContent)
-        // A second title, a seek or a restart asks again: the same rate, still held.
-        XCTAssertEqual(carrier.hold(), .held)
-        XCTAssertEqual(session.sampleRate, 192_000)
-        XCTAssertTrue(carrier.isHeld)
-        carrier.release()
-        XCTAssertFalse(carrier.isHeld)
-        XCTAssertEqual(session.preferredSampleRate, 48_000, "the rate from before the first hold")
-        XCTAssertEqual(session.preferredOutputNumberOfChannels, 6)
-        XCTAssertTrue(session.supportsMultichannelContent)
-        let asks = session.asks
-        carrier.release()
-        XCTAssertEqual(session.asks, asks, "nothing to give back twice")
-    }
-
-    func testARefusedCarrierLeavesNothingChanged() {
+    func testALeadInLoadsRefusedCarrierLeavesNothingChanged() {
         let session = FakeCarrierSession()
         session.wrapsInMAT = true
-        let carrier = PassthroughCarrier(session: session)
+        let carrier = PassthroughCarrier(carrier: CarrierHold(session: session))
         XCTAssertEqual(carrier.hold(), .refused(.outputWrapsInDolbyMAT))
         XCTAssertFalse(carrier.isHeld)
         XCTAssertEqual(session.preferredSampleRate, 48_000)
         XCTAssertTrue(session.supportsMultichannelContent)
-        XCTAssertEqual(PassthroughCarrier(session: nil).hold(), .refused(.noAudioSession))
     }
 
     // MARK: - The quiet bursts
@@ -367,7 +337,7 @@ final class IEC61937PackerTests: XCTestCase {
     func testAHandOverWaitsForTheLeadInsMinimumThenEndsOnItsLastWholeBurstAndWaitsForItToLeave() async {
         let output = FakeQuietOutput()
         let clock = TestClock()
-        let carrier = PassthroughCarrier(session: FakeCarrierSession(), quietOutput: output, now: { clock.now })
+        let carrier = PassthroughCarrier(carrier: CarrierHold(session: FakeCarrierSession()), quietOutput: output, now: { clock.now })
         carrier.handOverWay = .drained
         carrier.leadInBursts = .pauseBursts
         carrier.leadInMinimum = 1.5
@@ -397,7 +367,7 @@ final class IEC61937PackerTests: XCTestCase {
     func testALeadInStopsAtOnceWhenTheOutputIsTakenOrLeavesHDMIAndTheNextPlayOwesOne() {
         let session = FakeCarrierSession()
         let output = FakeQuietOutput()
-        let carrier = PassthroughCarrier(session: session, quietOutput: output)
+        let carrier = PassthroughCarrier(carrier: CarrierHold(session: session), quietOutput: output)
         carrier.leadInBursts = .pauseBursts
         XCTAssertEqual(carrier.hold(), .held)
         XCTAssertFalse(carrier.takeOwedLeadIn(), "nothing disturbed yet")
@@ -419,7 +389,7 @@ final class IEC61937PackerTests: XCTestCase {
     func testByDefaultALoadsLeadInPlaysOnUntilTheTracksSoundAndAPausesIsPlayedOutFirst() async {
         let output = FakeQuietOutput()
         let clock = TestClock()
-        let carrier = PassthroughCarrier(session: FakeCarrierSession(), quietOutput: output, now: { clock.now })
+        let carrier = PassthroughCarrier(carrier: CarrierHold(session: FakeCarrierSession()), quietOutput: output, now: { clock.now })
         let film = ObjectIdentifier(output)
         XCTAssertEqual(carrier.handOverWay, .byCause, "each as heard clean on the owner's bar (2026-12-17)")
         carrier.leadInBursts = .pauseBursts
@@ -462,7 +432,7 @@ final class IEC61937PackerTests: XCTestCase {
 
     func testAHandOverThatNeverHearsItsEndGoesOnAfterItsLimit() async {
         let output = FakeQuietOutput()
-        let carrier = PassthroughCarrier(session: FakeCarrierSession(), quietOutput: output)
+        let carrier = PassthroughCarrier(carrier: CarrierHold(session: FakeCarrierSession()), quietOutput: output)
         carrier.handOverWay = .drained
         carrier.leadInBursts = .pauseBursts
         carrier.playOutLimit = 0.05
@@ -497,7 +467,7 @@ final class IEC61937PackerTests: XCTestCase {
     func testALeadInPlaysOnlyWhenChosenOnAHeldCarrierWithNothingRendering() {
         let session = FakeCarrierSession()
         let output = FakeQuietOutput()
-        let carrier = PassthroughCarrier(session: session, quietOutput: output)
+        let carrier = PassthroughCarrier(carrier: CarrierHold(session: session), quietOutput: output)
         let film = ObjectIdentifier(output)
         carrier.leadInBursts = .pauseBursts
         XCTAssertFalse(carrier.startLeadIn(.load, format: .dolbyDigitalPlus), "never on a carrier not held")
@@ -519,7 +489,7 @@ final class IEC61937PackerTests: XCTestCase {
     func testALoadsLeadInGivesWayOnlyToItsLoadsStartAndAPausesOnlyAsItPlaysOn() async {
         let session = FakeCarrierSession()
         let output = FakeQuietOutput()
-        let carrier = PassthroughCarrier(session: session, quietOutput: output)
+        let carrier = PassthroughCarrier(carrier: CarrierHold(session: session), quietOutput: output)
         carrier.handOverWay = .drained
         carrier.leadInBursts = .encodedSilence
         XCTAssertEqual(carrier.hold(), .held)
@@ -558,7 +528,7 @@ final class IEC61937PackerTests: XCTestCase {
 
     func testADTSTitlesLeadInIsMadeForDTSAtItsLoadAndItsPauses() async {
         let output = FakeQuietOutput()
-        let carrier = PassthroughCarrier(session: FakeCarrierSession(), quietOutput: output)
+        let carrier = PassthroughCarrier(carrier: CarrierHold(session: FakeCarrierSession()), quietOutput: output)
         carrier.handOverWay = .drained
         carrier.leadInBursts = .encodedSilence
         XCTAssertEqual(carrier.hold(), .held)
@@ -576,7 +546,7 @@ final class IEC61937PackerTests: XCTestCase {
     func testACarrierRefusedOnAskingAgainStopsTheLeadIn() {
         let session = FakeCarrierSession()
         let output = FakeQuietOutput()
-        let carrier = PassthroughCarrier(session: session, quietOutput: output)
+        let carrier = PassthroughCarrier(carrier: CarrierHold(session: session), quietOutput: output)
         carrier.leadInBursts = .pauseBursts
         XCTAssertEqual(carrier.hold(), .held)
         XCTAssertTrue(carrier.startLeadIn(.load, format: .dts))

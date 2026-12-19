@@ -2006,7 +2006,7 @@ extension AetherEngine {
         let maxCh = session.maximumOutputNumberOfChannels
         let prefCh = preferredOutputChannels(sourceChannels: sourceChannels, maxOutput: maxCh)
         // The passthrough carrier is two channels by definition; it owns the preference while held.
-        if !PassthroughCarrier.shared.isHeld { try? session.setPreferredOutputNumberOfChannels(prefCh) }
+        if !CarrierHold.isHeldNow { try? session.setPreferredOutputNumberOfChannels(prefCh) }
         EngineLog.emit("[AetherEngine] renderer audio session active: sourceCh=\(sourceChannels?.formatted() ?? "unknown") maxChannels=\(maxCh) preferred=\(session.preferredOutputNumberOfChannels) output=\(session.outputNumberOfChannels)", category: .engine)
     }
     #endif
