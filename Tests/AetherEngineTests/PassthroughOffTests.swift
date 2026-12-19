@@ -21,4 +21,26 @@ struct PassthroughOffTests {
         #expect(PassthroughCarrier.made == nil)
         #expect(CarrierHold.made == nil)
     }
+
+    @MainActor
+    @Test("a native load keeps no track packets, makes no sound, takes no clock and watches no timebase",
+          .timeLimit(.minutes(1)))
+    func nativeLoadMakesNothing() throws {
+        let session = HLSVideoEngine(url: PassthroughClip.url("film-eac3.mkv"), dvModeAvailable: false)
+        _ = try session.start()
+        defer { session.stop() }
+        #expect(session.passedThroughTrack == nil)
+        #expect(session.audioDelivery != .passthrough)
+
+        let engine = try AetherEngine()
+        let host = NativeAVPlayerHost()
+        engine.passThroughFilm(session: session, host: host)
+        #expect(engine.passedThroughFilm == nil)
+        #expect(host.passedThroughFilm == nil)
+        host.play()
+        host.pause()
+        #expect(host.avPlayer.sourceClock == nil)
+        #expect(host.pictureReading() == nil)
+        #expect(CarrierHold.made == nil)
+    }
 }
