@@ -20,7 +20,7 @@ final class BurstReaderTests: XCTestCase {
 
     func testEachBrokenRuleIsReadAsItsFault() {
         let burst = Self.burst
-        let pauseBytes = BurstLine.pauseBurstFrames * IEC61937Packer.bytesPerFrame
+        let pauseBytes = BurstLine.pauseBurstFrames * Carrier.bytesPerFrame
         // A pause burst (data type 3, no payload) in the zeros after a whole burst's payload.
         var paused = burst
         paused.replaceSubrange(4096..<4104, with: [0x72, 0xF8, 0x1F, 0x4E, 0x03, 0x00, 0x00, 0x00])
@@ -38,7 +38,7 @@ final class BurstReaderTests: XCTestCase {
             ("a gap after the opening's pause bursts", Self.pauses(count: 8) + Data(count: 4 * pauseBytes) + burst,
              "a gap in the opening's pause bursts"),
             ("words between bursts that aren't zeros", spoken + burst, "aren't zeros"),
-            ("a carrier that doesn't start on a preamble", Data(count: IEC61937Packer.bytesPerFrame) + burst, "doesn't start on a preamble"),
+            ("a carrier that doesn't start on a preamble", Data(count: Carrier.bytesPerFrame) + burst, "doesn't start on a preamble"),
             ("a stream closed inside a payload", burst + Self.cut, "cut short at the end"),
         ]
         for (name, carrier, fault) in cases {
@@ -55,8 +55,8 @@ final class BurstReaderTests: XCTestCase {
     /// A cut payload's burst isn't listed, and the burst that cut it is read from its own preamble, so
     /// what follows is judged too.
     func testTheBurstThatCutAPayloadIsReadFromItsPreamble() {
-        let period = Self.burst.count / IEC61937Packer.bytesPerFrame
+        let period = Self.burst.count / Carrier.bytesPerFrame
         let reader = BurstReader(Self.burst + Self.cut + Self.burst)
-        XCTAssertEqual(reader.bursts.map(\.start), [0, period + Self.cut.count / IEC61937Packer.bytesPerFrame])
+        XCTAssertEqual(reader.bursts.map(\.start), [0, period + Self.cut.count / Carrier.bytesPerFrame])
     }
 }

@@ -15,14 +15,18 @@ final class ReceiverStreamTests: XCTestCase {
         /// Where what was handed ended when the clock was started; nil until it is.
         private(set) var endAtStart: Int64?
         var answer = ReceiverOutputAnswer.taken
+        /// The renderer's own way before its clock starts: no host time maps to a frame.
+        var restsUntilStarted = false
+        private var started = false
         /// How many pieces were offered, taken or not.
         private(set) var offered = 0
 
         var playedFrame: Int64 { lock.withLock { clock } }
         func play(to frame: Int64) { lock.withLock { clock = frame } }
         /// Host time maps to the stream's frames one to one from host time zero.
-        func frame(atHostTime hostTime: CMTime) -> Int64 {
-            hostTime.convertScale(Int32(IEC61937Packer.carrierRate), method: .roundHalfAwayFromZero).value
+        func frame(atHostTime hostTime: CMTime) -> Int64? {
+            if restsUntilStarted, !lock.withLock({ started }) { return nil }
+            return Carrier.frames(hostTime)
         }
         func enqueue(_ words: Data, at frame: Int64) -> ReceiverOutputAnswer {
             lock.withLock {
@@ -33,18 +37,21 @@ final class ReceiverStreamTests: XCTestCase {
         }
         func onSystemFlush(_ flushed: @escaping @Sendable (Int64) -> Void) { self.flushed = flushed }
         func flush(from frame: Int64) { flushed?(frame) }
-        func start() { endAtStart = end }
+        func start() {
+            endAtStart = end
+            lock.withLock { started = true }
+        }
         func stop() { lock.withLock { stopped = true } }
 
         var pieces: [(frame: Int64, words: Data)] { lock.withLock { handed } }
         /// Where what was handed ends.
-        var end: Int64 { pieces.last.map { $0.frame + Int64($0.words.count / IEC61937Packer.bytesPerFrame) } ?? 0 }
+        var end: Int64 { pieces.last.map { $0.frame + Int64($0.words.count / Carrier.bytesPerFrame) } ?? 0 }
         /// The words in the order handed, each piece where its frame says.
         var carrier: Data { pieces.reduce(into: Data()) { $0 += $1.words } }
     }
 
     private static let silence = SilentFrames.silence(for: .dolbyDigitalPlus, like: SilentFrames.dolbyDigitalPlus51)!
-    private static let lead = BurstLine.frames(ReceiverStream.lead)
+    private static let lead = Carrier.frames(ReceiverStream.lead)
     private static let period = Int64(6144)
 
     /// What the stream's failure callback was told, in order.
@@ -86,7 +93,7 @@ final class ReceiverStreamTests: XCTestCase {
         }
         let pieces = recorder.pieces
         for (last, next) in zip(pieces, pieces.dropFirst()) {
-            XCTAssertEqual(next.frame, last.frame + Int64(last.words.count / IEC61937Packer.bytesPerFrame), "end to end")
+            XCTAssertEqual(next.frame, last.frame + Int64(last.words.count / Carrier.bytesPerFrame), "end to end")
         }
         XCTAssertEqual(BurstReader(recorder.carrier).faults, [])
         XCTAssertEqual(stream.counted.thin, 0)
@@ -111,9 +118,9 @@ final class ReceiverStreamTests: XCTestCase {
         for (k, packet) in packets.enumerated() {
             stream.add(BurstLine.Packet(film: Int64(k) * Self.period, data: packet))
         }
-        let at = CMTime(seconds: OpeningSilence.warm + 0.5, preferredTimescale: CMTimeScale(IEC61937Packer.carrierRate))
-        stream.run(film: 0, atHostTime: at)
-        for clock in stride(from: Int64(0), through: BurstLine.frames(OpeningSilence.warm + 1), by: 9_000) {
+        let at = CMTime(seconds: OpeningSilence.warm + 0.5, preferredTimescale: CMTimeScale(Carrier.rate))
+        stream.run(film: .zero, atHostTime: at)
+        for clock in stride(from: Int64(0), through: Carrier.frames(OpeningSilence.warm + 1), by: 9_000) {
             recorder.play(to: clock)
             stream.feed()
         }
@@ -121,7 +128,30 @@ final class ReceiverStreamTests: XCTestCase {
         XCTAssertEqual(reader.faults, [])
         let silent = try XCTUnwrap(reader.bursts.first?.payload)
         let first = try XCTUnwrap(reader.bursts.first { $0.payload != silent })
-        XCTAssertEqual(Int64(first.start), recorder.frame(atHostTime: at))
+        XCTAssertEqual(Int64(first.start), Carrier.frames(at))
+    }
+
+    /// A run said before the clock starts is placed as it starts, never against a clock at rest.
+    func testARunBeforeTheClockStartsIsPlacedOnceItRuns() throws {
+        let recorder = Recorder()
+        recorder.restsUntilStarted = true
+        let stream = stream(on: recorder)
+        let packets = try PassthroughClip.packets(PassthroughClip.url("passthrough-eac3.mka"))
+        for (k, packet) in packets.enumerated() {
+            stream.add(BurstLine.Packet(film: Int64(k) * Self.period, data: packet))
+        }
+        let at = CMTime(seconds: OpeningSilence.warm + 0.5, preferredTimescale: CMTimeScale(Carrier.rate))
+        stream.run(film: .zero, atHostTime: at)
+        stream.start()
+        defer { stream.closeNow() }
+        for clock in stride(from: Int64(0), through: Carrier.frames(OpeningSilence.warm + 1), by: 9_000) {
+            recorder.play(to: clock)
+            stream.feed()
+        }
+        let reader = BurstReader(recorder.carrier)
+        let silent = try XCTUnwrap(reader.bursts.first?.payload)
+        let first = try XCTUnwrap(reader.bursts.first { $0.payload != silent }, "the track")
+        XCTAssertEqual(Int64(first.start), Carrier.frames(at))
     }
 
     /// A look that finds less than a piece waiting is counted once, however long it lasts.

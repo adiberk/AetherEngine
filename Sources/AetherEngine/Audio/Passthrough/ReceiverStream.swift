@@ -6,8 +6,9 @@ import AVFoundation
 protocol ReceiverOutput: AnyObject, Sendable {
     /// The frame playing now: 0 until `start()`.
     var playedFrame: Int64 { get }
-    /// The frame that plays at `hostTime` (the host clock's, as a picture's anchor carries it).
-    func frame(atHostTime hostTime: CMTime) -> Int64
+    /// The frame that plays at `hostTime` (the host clock's, as a picture's anchor carries it); nil
+    /// until `start()`, while the clock rests and no host time maps to a frame.
+    func frame(atHostTime hostTime: CMTime) -> Int64?
     /// Words to play from `frame` on.
     func enqueue(_ words: Data, at frame: Int64) -> ReceiverOutputAnswer
     /// The system flushed the output by itself: what was handed from the frame it says is gone.
@@ -27,11 +28,11 @@ enum ReceiverOutputAnswer: Equatable, Sendable {
 }
 
 /// The receiver's one stream while a passed-through title is open (`docs/plans/passthrough-one-stream.md`
-/// in HomeTV, piece 2): `BurstLine`'s pieces handed to the output a fixed `lead` ahead of its clock, never
+/// in HomeTV): `BurstLine`'s pieces handed to the output a fixed `lead` ahead of its clock, never
 /// stopped, flushed or re-timed by us until it closes, and closed only once everything handed has
 /// played, so it ends on a whole burst. The host's words (the track's packets, run, hold, mute, another
 /// silence) go to the line through it; a run's anchor is given in host time and placed on the stream's
-/// clock here.
+/// clock here, once that clock runs. After a close they change nothing.
 ///
 /// Counts what a listener can't see: the pieces and frames handed over, the looks that found less than
 /// a piece waiting (a starving feed is a hole), and the flushes the system made. The session's own events
@@ -65,7 +66,7 @@ final class ReceiverStream: @unchecked Sendable {
     private let failed: @Sendable (String) -> Void
     private let output: any ReceiverOutput
     private var line: BurstLine
-    private let leadFrames = BurstLine.frames(ReceiverStream.lead)
+    private let leadFrames = Carrier.frames(ReceiverStream.lead)
     /// Pieces handed and not yet played, kept to hand again after a flush the system makes.
     private var handed: [BurstLine.Piece] = []
     /// Pieces owed to the output before the line's next, oldest first: one it was not ready for, or
@@ -81,6 +82,9 @@ final class ReceiverStream: @unchecked Sendable {
     /// The last piece's length: what a look should find waiting at the least.
     private var pieceFrames: Int64 = 0
     private var counters = Counters()
+    /// A run said and not yet placed on the stream's clock: the film's place, in carrier frames, and
+    /// the host time it plays at. Placed as soon as the output's clock runs.
+    private var unplacedRun: (film: Int64, hostTime: CMTime)?
 
     /// A stream that opens with `pauses` seconds of pause bursts, then `silence` for `opening`
     /// seconds (`OpeningSilence`), on `output`; `failed` is told, on `callbacks`, if the output fails.
@@ -104,6 +108,7 @@ final class ReceiverStream: @unchecked Sendable {
             look()
             guard !closed else { return }
             output.start()
+            placeRun()
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now() + Self.look, repeating: Self.look, leeway: .milliseconds(2))
             timer.setEventHandler { [weak self] in self?.look() }
@@ -114,16 +119,37 @@ final class ReceiverStream: @unchecked Sendable {
 
     // MARK: - The host's words
 
-    func add(_ packet: BurstLine.Packet) { queue.sync { line.add(packet) } }
-    func dropTrack() { queue.sync { line.dropTrack() } }
-    func hold() { queue.sync { line.hold() } }
-    func mute(_ on: Bool) { queue.sync { line.mute(on) } }
-    func change(to silence: SilentFrames.Silence, opening: TimeInterval) { queue.sync { line.change(to: silence, opening: opening) } }
+    func add(_ packet: BurstLine.Packet) { word { $0.line.add(packet) } }
+    func dropTrack() { word { $0.line.dropTrack() } }
+    func hold() {
+        word {
+            $0.unplacedRun = nil
+            $0.line.hold()
+        }
+    }
+    func mute(_ on: Bool) { word { $0.line.mute(on) } }
+    func change(to silence: SilentFrames.Silence, opening: TimeInterval) { word { $0.line.change(to: silence, opening: opening) } }
 
-    /// The film is at `film` (carrier frames on its clock) at `hostTime`.
-    func run(film: Int64, atHostTime hostTime: CMTime) {
-        let stream = output.frame(atHostTime: hostTime)
-        queue.sync { line.run(from: BurstLine.Anchor(film: film, stream: stream)) }
+    /// The film is at `film` at `hostTime`: placed on the stream's clock now if it runs, else as it starts.
+    func run(film: CMTime, atHostTime hostTime: CMTime) {
+        word {
+            $0.unplacedRun = (Carrier.frames(film), hostTime)
+            $0.placeRun()
+        }
+    }
+
+    /// A host's word, on the queue, unless the stream has closed.
+    private func word(_ change: (ReceiverStream) -> Void) {
+        queue.sync {
+            guard !closed else { return }
+            change(self)
+        }
+    }
+
+    private func placeRun() {
+        guard let run = unplacedRun, let stream = output.frame(atHostTime: run.hostTime) else { return }
+        unplacedRun = nil
+        line.run(from: BurstLine.Anchor(film: run.film, stream: stream))
     }
 
     var counted: Counters { queue.sync { counters } }
@@ -147,7 +173,8 @@ final class ReceiverStream: @unchecked Sendable {
 
     // MARK: - The feed
 
-    /// One look now, as the feed's timer makes them.
+    /// One look now, as the feed's timer makes them. Only the tests call it: a stream they never start
+    /// looks only when they say, so what it hands is the same every run.
     func feed() {
         queue.sync { look() }
     }
@@ -157,6 +184,7 @@ final class ReceiverStream: @unchecked Sendable {
     /// once the clock is past the last.
     private func look() {
         guard !closed else { return }
+        placeRun()
         let clock = output.playedFrame
         handed.removeAll { $0.start + $0.frames <= clock }
         if closing != nil {
@@ -272,6 +300,8 @@ final class RendererOutput: ReceiverOutput, @unchecked Sendable {
     private let renderer = AVSampleBufferAudioRenderer()
     private let synchronizer = AVSampleBufferRenderSynchronizer()
     private var flushObserver: NSObjectProtocol?
+    private let lock = NSLock()
+    private var running = false
 
     init() {
         renderer.allowedAudioSpatializationFormats = []
@@ -280,12 +310,14 @@ final class RendererOutput: ReceiverOutput, @unchecked Sendable {
 
     func start() {
         synchronizer.setRate(1, time: .zero)
+        lock.withLock { running = true }
     }
 
-    var playedFrame: Int64 { Self.frames(synchronizer.currentTime()) }
+    var playedFrame: Int64 { Carrier.frames(synchronizer.currentTime()) }
 
-    func frame(atHostTime hostTime: CMTime) -> Int64 {
-        Self.frames(CMSyncConvertTime(hostTime, from: CMClockGetHostTimeClock(), to: synchronizer.timebase))
+    func frame(atHostTime hostTime: CMTime) -> Int64? {
+        guard lock.withLock({ running }) else { return nil }
+        return Carrier.frames(CMSyncConvertTime(hostTime, from: CMClockGetHostTimeClock(), to: synchronizer.timebase))
     }
 
     func enqueue(_ words: Data, at frame: Int64) -> ReceiverOutputAnswer {
@@ -305,20 +337,16 @@ final class RendererOutput: ReceiverOutput, @unchecked Sendable {
             forName: .AVSampleBufferAudioRendererWasFlushedAutomatically, object: renderer, queue: nil
         ) { note in
             let time = (note.userInfo?[AVSampleBufferAudioRendererFlushTimeKey] as? NSValue)?.timeValue ?? .zero
-            flushed(Self.frames(time))
+            flushed(Carrier.frames(time))
         }
     }
 
     func stop() {
         if let flushObserver { NotificationCenter.default.removeObserver(flushObserver) }
         flushObserver = nil
+        lock.withLock { running = false }
         synchronizer.setRate(0, time: synchronizer.currentTime())
         renderer.flush()
         synchronizer.removeRenderer(renderer, at: .invalid)
-    }
-
-    private static func frames(_ time: CMTime) -> Int64 {
-        guard time.isValid else { return 0 }
-        return time.convertScale(Int32(IEC61937Packer.carrierRate), method: .roundHalfAwayFromZero).value
     }
 }

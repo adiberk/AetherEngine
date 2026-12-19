@@ -81,10 +81,10 @@ final class BurstLineTests: XCTestCase {
         }
 
         mutating func play(_ seconds: TimeInterval) {
-            let end = line.position + BurstLine.frames(seconds)
+            let end = line.position + Carrier.frames(seconds)
             while line.position < end {
                 let piece = line.next()
-                XCTAssertEqual(piece.start, Int64(carrier.count / IEC61937Packer.bytesPerFrame), "a piece starts where the last ended")
+                XCTAssertEqual(piece.start, Int64(carrier.count / Carrier.bytesPerFrame), "a piece starts where the last ended")
                 XCTAssertGreaterThan(piece.bytes.count, 0)
                 carrier += piece.bytes
                 ends.append(carrier.count)
@@ -177,7 +177,7 @@ final class BurstLineTests: XCTestCase {
                 stream.line.run(from: anchor)
                 stream.play(4)
                 let bursts = read(stream, [track], silences: [track.silence])
-                XCTAssertGreaterThanOrEqual(silenceBefore(bursts, from: 0) ?? 0, BurstLine.frames(OpeningSilence.warm), "\(clip) \(into): the opening")
+                XCTAssertGreaterThanOrEqual(silenceBefore(bursts, from: 0) ?? 0, Carrier.frames(OpeningSilence.warm), "\(clip) \(into): the opening")
                 assertPlaced(bursts, from: 0, by: anchor, track)
             }
         }
@@ -190,7 +190,7 @@ final class BurstLineTests: XCTestCase {
         stream.line.run(from: early)
         stream.play(OpeningSilence.warm + 2)
         let bursts = read(stream, [track], silences: [track.silence])
-        XCTAssertGreaterThanOrEqual(silenceBefore(bursts, from: 0) ?? 0, BurstLine.frames(OpeningSilence.warm), "the opening")
+        XCTAssertGreaterThanOrEqual(silenceBefore(bursts, from: 0) ?? 0, Carrier.frames(OpeningSilence.warm), "the opening")
         guard let joined = bursts.compactMap(\.number).first else { return XCTFail("the track after the opening") }
         assertPlaced(bursts, from: joined, by: early, track)
     }
@@ -202,8 +202,8 @@ final class BurstLineTests: XCTestCase {
         let track = Self.dolbyPlus
         var stream = Stream(track.silence, pauses: OpeningSilence.coldPauses, opening: OpeningSilence.fromCold)
         stream.add(track.from(0))
-        let pausesEnd = BurstLine.frames(OpeningSilence.coldPauses)
-        XCTAssertEqual(stream.line.trackMayStart, pausesEnd + BurstLine.frames(OpeningSilence.fromCold))
+        let pausesEnd = Carrier.frames(OpeningSilence.coldPauses)
+        XCTAssertEqual(stream.line.trackMayStart, pausesEnd + Carrier.frames(OpeningSilence.fromCold))
         let anchor = stream.anchor(film: 0, ahead: stream.line.trackMayStart + 500)
         stream.line.run(from: anchor)
         stream.play(OpeningSilence.coldPauses + OpeningSilence.fromCold + 1)
@@ -211,7 +211,7 @@ final class BurstLineTests: XCTestCase {
         XCTAssertEqual(reader.pauses, Int(pausesEnd) / BurstLine.pauseBurstFrames, "a pause burst every \(BurstLine.pauseBurstFrames) frames")
         XCTAssertEqual(reader.bursts.first?.start, Int(pausesEnd), "the silence right after the pause bursts")
         let bursts = read(stream, [track], silences: [track.silence])
-        XCTAssertGreaterThanOrEqual(silenceBefore(bursts, from: pausesEnd) ?? 0, BurstLine.frames(OpeningSilence.fromCold))
+        XCTAssertGreaterThanOrEqual(silenceBefore(bursts, from: pausesEnd) ?? 0, Carrier.frames(OpeningSilence.fromCold))
         assertPlaced(bursts, from: 0, by: anchor, track)
 
         let units = try PassthroughClip.packets(PassthroughClip.url("passthrough-truehd.mka")).flatMap(PassthroughClip.units).map { Data($0) }
@@ -239,7 +239,7 @@ final class BurstLineTests: XCTestCase {
         stream.line.hold()
         stream.play(2)
         let played = read(stream, [track], silences: [track.silence]).compactMap(\.number).max()!
-        let lead = BurstLine.frames(0.2)
+        let lead = Carrier.frames(0.2)
         let resume = stream.anchor(film: track.film(played + 1) - lead, ahead: 5_000)
         stream.line.run(from: resume)
         stream.play(2)
@@ -279,7 +279,7 @@ final class BurstLineTests: XCTestCase {
         stream.line.hold()
         stream.line.dropTrack()
         stream.add(track.from(5))
-        let landed = stream.anchor(film: track.film(5), ahead: BurstLine.frames(0.2))
+        let landed = stream.anchor(film: track.film(5), ahead: Carrier.frames(0.2))
         stream.line.run(from: landed)
         stream.play(2)
         assertPlaced(read(stream, [track], silences: [track.silence]), from: 5, by: landed, track, after: skipped)
@@ -338,7 +338,7 @@ final class BurstLineTests: XCTestCase {
         stream.line.run(from: started)
         stream.play(OpeningSilence.afterAnotherFormat + 2)
         let bursts = read(stream, [track, dts], silences: [track.silence, dts.silence])
-        XCTAssertGreaterThanOrEqual(silenceBefore(bursts, from: changed) ?? 0, BurstLine.frames(OpeningSilence.afterAnotherFormat))
+        XCTAssertGreaterThanOrEqual(silenceBefore(bursts, from: changed) ?? 0, Carrier.frames(OpeningSilence.afterAnotherFormat))
         XCTAssertTrue(BurstReader(stream.carrier).bursts.filter { $0.start >= changed }.allSatisfy { $0.dataType == 17 }, "DTS from the change on")
         assertPlaced(bursts, from: 100_000, by: started, dts)
     }
@@ -450,7 +450,7 @@ final class BurstLineTests: XCTestCase {
         let changed = stream.line.position
         stream.line.change(to: silence, opening: OpeningSilence.afterAnotherFormat)
         let unit = TrueHDUnitLaying.unitFrames
-        let millisecond = Int64(IEC61937Packer.carrierRate / 1000)
+        let millisecond = Int64(Carrier.rate / 1000)
         let joined = try XCTUnwrap((240..<trueHD.count).first { isMajorSync(trueHD[$0]) })
         let truncated = try XCTUnwrap((joined + 1..<trueHD.count).first { Int64($0) * unit % millisecond == unit })
         for (k, data) in trueHD.enumerated() {
@@ -460,7 +460,7 @@ final class BurstLineTests: XCTestCase {
         }
         // Anchored a fifth of a second before the opening ends: what falls inside it is let go, and the
         // track starts at its first major sync after.
-        stream.line.run(from: BurstLine.Anchor(film: 0, stream: stream.line.trackMayStart - BurstLine.frames(0.2)))
+        stream.line.run(from: BurstLine.Anchor(film: 0, stream: stream.line.trackMayStart - Carrier.frames(0.2)))
         stream.play(OpeningSilence.afterAnotherFormat + 0.15)
         stream.line.hold()
         stream.play(0.5)

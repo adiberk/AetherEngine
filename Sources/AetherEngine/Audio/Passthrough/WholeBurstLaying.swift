@@ -20,18 +20,18 @@ struct WholeBurstLaying: BurstLaying {
         let burst = silence.frame.withUnsafeBytes { silencePacker.pack($0).bursts.first! }
         self.silence = burst
         let filled = IEC61937Packer.filledBytes(burst)
-        silenceCore = Int64((filled + IEC61937Packer.bytesPerFrame - 1) / IEC61937Packer.bytesPerFrame)
+        silenceCore = Int64((filled + Carrier.bytesPerFrame - 1) / Carrier.bytesPerFrame)
         packer = IEC61937Packer(format: silence.format)
     }
 
-    private var silenceFrames: Int64 { Int64(silence.count / IEC61937Packer.bytesPerFrame) }
+    private var silenceFrames: Int64 { Int64(silence.count / Carrier.bytesPerFrame) }
 
     mutating func add(_ packet: BurstLine.Packet) {
         let packed = packet.data.withUnsafeBytes { packer.pack($0) }
         guard packed.took else { return }
         clock.fed(at: packet.film)
         for burst in packed.bursts {
-            guard let placed = clock.place(frames: burst.count / IEC61937Packer.bytesPerFrame) else { continue }
+            guard let placed = clock.place(frames: burst.count / Carrier.bytesPerFrame) else { continue }
             queue.append((placed.start, burst))
         }
     }
@@ -57,7 +57,7 @@ struct WholeBurstLaying: BurstLaying {
             return head.burst
         }
         if room >= silenceFrames { return silence }
-        let bytes = Int(room) * IEC61937Packer.bytesPerFrame
+        let bytes = Int(room) * Carrier.bytesPerFrame
         return room >= silenceCore ? silence.prefix(bytes) : Data(count: bytes)
     }
 }

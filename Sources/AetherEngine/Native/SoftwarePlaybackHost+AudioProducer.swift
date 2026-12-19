@@ -39,7 +39,7 @@ extension SoftwarePlaybackHost {
                         // The receiver hears the lead-in from here until the clock starts.
                         PassthroughCarrier.shared.startLeadIn(.load, format: format)
                         EngineLog.emit("[SWHost] audio: passed through as IEC 61937 bursts on a 2-channel "
-                                       + "\(IEC61937Packer.carrierRate) Hz carrier", category: .swPlayback)
+                                       + "\(Carrier.rate) Hz carrier", category: .swPlayback)
                         return (producer, .passthrough(format))
                     }
                     audioPassthroughRefusal = .couldNotStart(format)

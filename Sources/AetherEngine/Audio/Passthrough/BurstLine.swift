@@ -33,7 +33,7 @@ struct BurstLine {
         let start: Int64
         let bytes: Data
 
-        var frames: Int64 { Int64(bytes.count / IEC61937Packer.bytesPerFrame) }
+        var frames: Int64 { Int64(bytes.count / Carrier.bytesPerFrame) }
     }
 
     /// A pause burst every this many carrier frames, as heard (the probe's `p4`).
@@ -55,13 +55,9 @@ struct BurstLine {
     /// else none), then `silence` for at least `opening` seconds (`OpeningSilence`).
     init(silence: SilentFrames.Silence, pauses: TimeInterval, opening: TimeInterval) {
         let spacing = Int64(Self.pauseBurstFrames)
-        pausesEnd = Self.frames(pauses) / spacing * spacing
-        trackMayStart = pausesEnd + Self.frames(opening)
+        pausesEnd = Carrier.frames(pauses) / spacing * spacing
+        trackMayStart = pausesEnd + Carrier.frames(opening)
         laying = Self.laying(silence, at: pausesEnd)
-    }
-
-    static func frames(_ seconds: TimeInterval) -> Int64 {
-        Int64((seconds * Double(IEC61937Packer.carrierRate)).rounded())
     }
 
     /// The track's packets, in order, as they are read: well ahead of where they play.
@@ -96,7 +92,7 @@ struct BurstLine {
         let from = max(position, pausesEnd)
         laying = Self.laying(silence, at: from)
         anchor = nil
-        trackMayStart = from + Self.frames(opening)
+        trackMayStart = from + Carrier.frames(opening)
     }
 
     /// The next piece: a whole burst, a silent burst cut short after its payload so the track's lands

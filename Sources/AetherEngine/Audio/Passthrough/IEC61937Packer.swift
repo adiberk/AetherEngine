@@ -32,9 +32,6 @@ import Foundation
 /// samples are; the payload's bytes are taken in pairs, the first the word's high byte. A burst lasts
 /// exactly as long as the audio it carries, so time on the carrier is time in the source.
 struct IEC61937Packer {
-    static let carrierRate = 192_000
-    /// Two channels of 16 bits.
-    static let bytesPerFrame = 4
     /// Pa, Pb, the data type and the payload's length.
     static let preambleBytes = 8
 
@@ -98,12 +95,12 @@ struct IEC61937Packer {
     /// AEPackIEC61937.cpp`) lays it out; nothing of Kodi's (GPL) code is taken. At a period of 3 the
     /// burst is the header and payload alone.
     static func pauseBurst(periodFrames: Int) -> Data {
-        var out = Data(capacity: periodFrames * IEC61937Packer.bytesPerFrame)
+        var out = Data(capacity: periodFrames * Carrier.bytesPerFrame)
         for word in [0xF872, 0x4E1F, 3, 32, 0, 0] as [UInt16] {
             out.append(UInt8(truncatingIfNeeded: word))
             out.append(UInt8(truncatingIfNeeded: word >> 8))
         }
-        out.append(Data(count: periodFrames * IEC61937Packer.bytesPerFrame - out.count))
+        out.append(Data(count: periodFrames * Carrier.bytesPerFrame - out.count))
         return out
     }
 
@@ -142,7 +139,7 @@ struct IEC61937Packer {
     // MARK: - AC-3 (data type 1)
 
     /// Four times the standard's 1,536 frames: an AC-3 frame's 32 ms on the 192 kHz carrier.
-    static let ac3Period = 6144 * bytesPerFrame
+    static let ac3Period = 6144 * Carrier.bytesPerFrame
 
     private func packAC3(_ frame: UnsafeRawBufferPointer) -> Data? {
         // The data type carries the bitstream mode (bsmod, byte 5's low bits); the length is in bits.
@@ -153,7 +150,7 @@ struct IEC61937Packer {
 
     // MARK: - E-AC-3 (data type 21)
 
-    private static let eac3Period = 6144 * bytesPerFrame
+    private static let eac3Period = 6144 * Carrier.bytesPerFrame
     private static let eac3BlocksPerFrame = [6, 3, 2, 1]
 
     private mutating func packEAC3(_ frame: UnsafeRawBufferPointer) -> Data? {
@@ -192,10 +189,10 @@ struct IEC61937Packer {
         let sampleRate = Self.dtsRates[Int(frame[8] >> 2) & 0x0F]
         guard sampleRate > 0 else { return nil }
         let samples = blocks << 5
-        guard (Self.carrierRate * samples) % sampleRate == 0 else { return nil }
-        let periodFrames = Self.carrierRate * samples / sampleRate
+        guard (Carrier.rate * samples) % sampleRate == 0 else { return nil }
+        let periodFrames = Carrier.rate * samples / sampleRate
         guard let subtype = [512: 0, 1024: 1, 2048: 2, 4096: 3, 8192: 4, 16384: 5][periodFrames] else { return nil }
-        let period = periodFrames * Self.bytesPerFrame
+        let period = periodFrames * Carrier.bytesPerFrame
 
         var size = frame.count
         if Self.dtsStartCode.count + 2 + size > period - Self.preambleBytes {

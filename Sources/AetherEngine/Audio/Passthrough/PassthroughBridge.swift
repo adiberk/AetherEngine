@@ -14,10 +14,10 @@ final class PassthroughBridge: AudioTranscodingBridge, @unchecked Sendable {
 
     let format: PassthroughFormat
     private(set) var encoderCodecpar: UnsafeMutablePointer<AVCodecParameters>?
-    let encoderTimeBase = AVRational(num: 1, den: Int32(IEC61937Packer.carrierRate))
+    let encoderTimeBase = AVRational(num: 1, den: Int32(Carrier.rate))
     var soundSampleEntryOverride: Data? { nil }
     var servedChannelCount: Int? { nil }
-    let peakOutputBitRate = Int64(IEC61937Packer.carrierRate * IEC61937Packer.bytesPerFrame * 8)
+    let peakOutputBitRate = Int64(Carrier.rate * Carrier.bytesPerFrame * 8)
 
     private let srcTimeBase: AVRational
     private var packer: IEC61937Packer
@@ -44,13 +44,13 @@ final class PassthroughBridge: AudioTranscodingBridge, @unchecked Sendable {
         guard let cp = avcodec_parameters_alloc() else { return nil }
         cp.pointee.codec_type = AVMEDIA_TYPE_AUDIO
         cp.pointee.codec_id = AV_CODEC_ID_PCM_S16LE
-        cp.pointee.sample_rate = Int32(IEC61937Packer.carrierRate)
+        cp.pointee.sample_rate = Int32(Carrier.rate)
         cp.pointee.frame_size = Int32(framesPerPacket)
-        cp.pointee.bits_per_raw_sample = 16
-        cp.pointee.bits_per_coded_sample = 16
-        cp.pointee.block_align = Int32(IEC61937Packer.bytesPerFrame)
-        cp.pointee.bit_rate = Int64(IEC61937Packer.carrierRate * IEC61937Packer.bytesPerFrame * 8)
-        av_channel_layout_default(&cp.pointee.ch_layout, 2)
+        cp.pointee.bits_per_raw_sample = Int32(Carrier.bits)
+        cp.pointee.bits_per_coded_sample = Int32(Carrier.bits)
+        cp.pointee.block_align = Int32(Carrier.bytesPerFrame)
+        cp.pointee.bit_rate = Int64(Carrier.rate * Carrier.bytesPerFrame * 8)
+        av_channel_layout_default(&cp.pointee.ch_layout, Int32(Carrier.channels))
         return cp
     }
 
@@ -73,7 +73,7 @@ final class PassthroughBridge: AudioTranscodingBridge, @unchecked Sendable {
         stats.framesDecoded += 1
         var results: [UnsafeMutablePointer<AVPacket>] = []
         for burst in packed.bursts {
-            let frames = burst.count / IEC61937Packer.bytesPerFrame
+            let frames = burst.count / Carrier.bytesPerFrame
             guard let placed = clock.place(frames: frames) else { continue }
             if placed.moved {
                 EngineLog.emit("[Passthrough] the source jumped; bursts re-placed at its time", category: .session)
@@ -84,7 +84,7 @@ final class PassthroughBridge: AudioTranscodingBridge, @unchecked Sendable {
     }
 
     private func wrap(_ burst: Data, startingAt start: Int64, into results: inout [UnsafeMutablePointer<AVPacket>]) {
-        let bytesPerPacket = Self.framesPerPacket * IEC61937Packer.bytesPerFrame
+        let bytesPerPacket = Self.framesPerPacket * Carrier.bytesPerFrame
         var offset = 0
         while offset < burst.count {
             let count = min(bytesPerPacket, burst.count - offset)
@@ -97,8 +97,8 @@ final class PassthroughBridge: AudioTranscodingBridge, @unchecked Sendable {
             burst.withUnsafeBytes { raw in
                 avpkt.pointee.data.update(from: raw.bindMemory(to: UInt8.self).baseAddress! + offset, count: count)
             }
-            let frames = count / IEC61937Packer.bytesPerFrame
-            avpkt.pointee.pts = start + Int64(offset / IEC61937Packer.bytesPerFrame)
+            let frames = count / Carrier.bytesPerFrame
+            avpkt.pointee.pts = start + Int64(offset / Carrier.bytesPerFrame)
             avpkt.pointee.dts = avpkt.pointee.pts
             avpkt.pointee.duration = Int64(frames)
             avpkt.pointee.flags |= AV_PKT_FLAG_KEY

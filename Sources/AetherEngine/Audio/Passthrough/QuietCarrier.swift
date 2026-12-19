@@ -33,8 +33,8 @@ final class QuietEngineOutput: QuietOutput, @unchecked Sendable {
 
     func play(_ loop: Data) -> Bool {
         stop()
-        let rate = Double(IEC61937Packer.carrierRate)
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2),
+        let rate = Double(Carrier.rate)
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: AVAudioChannelCount(Carrier.channels)),
               let buffer = Self.buffer(QuietBursts.chunk(of: loop), format: format) else { return false }
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
@@ -115,7 +115,7 @@ final class QuietEngineOutput: QuietOutput, @unchecked Sendable {
     /// The words as floats: a 16-bit word over 32,768 is exact in a float and comes back the same word
     /// at the output, through a mixer at unity with one input.
     private static func buffer(_ words: Data, format: AVAudioFormat) -> AVAudioPCMBuffer? {
-        let frames = words.count / IEC61937Packer.bytesPerFrame
+        let frames = words.count / Carrier.bytesPerFrame
         guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
               let channels = buffer.floatChannelData else { return nil }
         buffer.frameLength = AVAudioFrameCount(frames)

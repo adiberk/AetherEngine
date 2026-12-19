@@ -347,7 +347,7 @@ final class IEC61937PackerTests: XCTestCase {
         for (format, period) in [(PassthroughFormat.dolbyDigital, 4), (.dolbyDigitalPlus, 4), (.trueHD, 4), (.dts, 3)] {
             let burst = words + [UInt8](repeating: 0, count: period * 4 - words.count)
             let loop = QuietBursts.loop(.pauseBursts, for: format)
-            XCTAssertEqual(loop.count, 1920 * IEC61937Packer.bytesPerFrame, "10 ms of carrier")
+            XCTAssertEqual(loop.count, 1920 * Carrier.bytesPerFrame, "10 ms of carrier")
             for start in stride(from: 0, to: loop.count, by: burst.count) {
                 XCTAssertEqual([UInt8](loop[start..<start + burst.count]), burst, "\(format) burst at \(start)")
             }
@@ -515,7 +515,7 @@ final class IEC61937PackerTests: XCTestCase {
                 let chunk = QuietBursts.chunk(of: loop)
                 XCTAssertEqual(chunk.count % loop.count, 0, "whole loops, so it ends on a burst's edge")
                 XCTAssertEqual(chunk.prefix(loop.count), loop)
-                XCTAssertGreaterThanOrEqual(chunk.count / IEC61937Packer.bytesPerFrame, QuietBursts.chunkFrames)
+                XCTAssertGreaterThanOrEqual(chunk.count / Carrier.bytesPerFrame, QuietBursts.chunkFrames)
             }
         }
         XCTAssertTrue(QuietBursts.tail.allSatisfy { $0 == 0 }, "what the output plays after the last burst: nothing")

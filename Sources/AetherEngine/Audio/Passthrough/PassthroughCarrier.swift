@@ -75,7 +75,6 @@ final class PassthroughCarrier: @unchecked Sendable {
     #else
     static let shared = PassthroughCarrier(session: nil)
     #endif
-    static let sampleRate = Double(IEC61937Packer.carrierRate)
 
     enum Verdict: Equatable, Sendable {
         case held
@@ -86,7 +85,7 @@ final class PassthroughCarrier: @unchecked Sendable {
     /// Connection on, every sound goes out wrapped in Dolby MAT: the session stays at 48 kHz whatever
     /// is asked, reports 32 channels and an IO buffer of one MAT frame (960 frames, 20 ms).
     static func verdict(grantedRate: Double, outputChannels: Int, ioBufferDuration: Double) -> Verdict {
-        if abs(grantedRate - sampleRate) < 1, outputChannels <= 2 { return .held }
+        if abs(grantedRate - Double(Carrier.rate)) < 1, outputChannels <= Carrier.channels { return .held }
         if outputChannels >= 32 || abs(ioBufferDuration - 0.020) < 0.0005 {
             return .refused(.outputWrapsInDolbyMAT)
         }
@@ -382,7 +381,7 @@ final class PassthroughCarrier: @unchecked Sendable {
             before = (session.preferredSampleRate, session.preferredOutputNumberOfChannels, session.supportsMultichannelContent)
         }
         do {
-            try session.ask(multichannel: false, sampleRate: Self.sampleRate, channels: 2, activate: true)
+            try session.ask(multichannel: false, sampleRate: Double(Carrier.rate), channels: Carrier.channels, activate: true)
         } catch {
             EngineLog.emit("[Passthrough] the session refused the carrier: \(error)", category: .engine)
         }

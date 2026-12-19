@@ -60,7 +60,7 @@ extension HLSVideoEngine {
             // The receiver hears the lead-in from here until the item is ready to play.
             PassthroughCarrier.shared.startLeadIn(.load, format: format)
             EngineLog.emit("[HLSVideoEngine] \(sourceCodecLabel) passed through as IEC 61937 bursts on a "
-                           + "2-channel \(IEC61937Packer.carrierRate) Hz carrier", category: .session)
+                           + "2-channel \(Carrier.rate) Hz carrier", category: .session)
             return producer
         } catch {
             EngineLog.emit("[HLSVideoEngine] passthrough producer header write failed (\(error)); decoding as usual",

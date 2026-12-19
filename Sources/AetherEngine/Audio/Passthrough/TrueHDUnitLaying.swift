@@ -11,7 +11,7 @@ import Foundation
 /// heard: no receiver here decodes TrueHD on this carrier.
 struct TrueHDUnitLaying: BurstLaying {
     /// Carrier frames an access unit lasts: 1/1200 s.
-    static let unitFrames = Int64(IEC61937Packer.carrierRate / 1200)
+    static let unitFrames = Int64(Carrier.rate / 1200)
 
     private var framer = MATFramer(room: MATFramer.roomOnTheCarrier)
     private var silence: SilentTrueHD

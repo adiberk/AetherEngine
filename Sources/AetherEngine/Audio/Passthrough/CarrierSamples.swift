@@ -7,11 +7,11 @@ import AudioToolbox
 enum CarrierSamples {
     static let formatDescription: CMAudioFormatDescription? = {
         var asbd = AudioStreamBasicDescription(
-            mSampleRate: Double(IEC61937Packer.carrierRate), mFormatID: kAudioFormatLinearPCM,
+            mSampleRate: Double(Carrier.rate), mFormatID: kAudioFormatLinearPCM,
             mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: UInt32(IEC61937Packer.bytesPerFrame), mFramesPerPacket: 1,
-            mBytesPerFrame: UInt32(IEC61937Packer.bytesPerFrame), mChannelsPerFrame: 2,
-            mBitsPerChannel: 16, mReserved: 0)
+            mBytesPerPacket: UInt32(Carrier.bytesPerFrame), mFramesPerPacket: 1,
+            mBytesPerFrame: UInt32(Carrier.bytesPerFrame), mChannelsPerFrame: UInt32(Carrier.channels),
+            mBitsPerChannel: UInt32(Carrier.bits), mReserved: 0)
         var layout = AudioChannelLayout()
         layout.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo
         var description: CMAudioFormatDescription?
@@ -36,8 +36,8 @@ enum CarrierSamples {
         var sample: CMSampleBuffer?
         guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(
             allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: formatDescription,
-            sampleCount: words.count / IEC61937Packer.bytesPerFrame,
-            presentationTimeStamp: CMTime(value: start, timescale: CMTimeScale(IEC61937Packer.carrierRate)),
+            sampleCount: words.count / Carrier.bytesPerFrame,
+            presentationTimeStamp: CMTime(value: start, timescale: CMTimeScale(Carrier.rate)),
             packetDescriptions: nil, sampleBufferOut: &sample) == noErr else { return nil }
         return sample
     }
