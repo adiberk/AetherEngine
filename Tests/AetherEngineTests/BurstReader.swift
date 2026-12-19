@@ -5,9 +5,8 @@ import Foundation
 /// preamble. It lists the bursts and every break of the rules a receiver was measured to need
 /// (`docs/notes/sound-passthrough-2026-12.md` in HomeTV, "The bar's rules, measured"): a burst's start
 /// never more than a period and a half after the last one's, every payload whole (neither closed inside
-/// nor cut by the next burst's preamble), nothing but zeros between bursts, no pause bursts but an even
-/// run of them opening the stream (a cold opening, heard to take a receiver out of plain sound), and
-/// the carrier starting on a preamble.
+/// nor cut by the next burst's preamble), nothing but zeros between bursts, no pause bursts anywhere,
+/// and the carrier starting on a preamble.
 struct BurstReader {
     struct Burst: Equatable {
         /// Carrier frames from the start of what was read.
@@ -21,9 +20,6 @@ struct BurstReader {
 
     private(set) var bursts: [Burst] = []
     private(set) var faults: [String] = []
-    /// Pause bursts opening the stream, before its first burst.
-    var pauses: Int { pauseStarts.count }
-    private var pauseStarts: [Int] = []
 
     static let bytesPerFrame = 4
 
@@ -48,12 +44,7 @@ struct BurstReader {
             let padded = (length + 1) & ~1
             let frame = at / Self.bytesPerFrame
             guard let period = Self.period(dataType: dataType, info: info) else {
-                if dataType == 3, bursts.isEmpty {
-                    openingGap(before: frame)
-                    pauseStarts.append(frame)
-                } else {
-                    faults.append("frame \(frame): data type \(dataType)\(dataType == 3 ? ", a pause burst" : "")")
-                }
+                faults.append("frame \(frame): data type \(dataType)\(dataType == 3 ? ", a pause burst" : "")")
                 at = Self.frameAfter(at + 8 + padded)
                 continue
             }
@@ -68,7 +59,6 @@ struct BurstReader {
                 faults.append("frame \(frame): a payload of \(length) bytes cut short at the end")
                 break
             }
-            if bursts.isEmpty { openingGap(before: frame) }
             if let last = bursts.last, frame - last.start > last.period * 3 / 2 {
                 faults.append("frame \(frame): \(frame - last.start) frames after the last burst's start, its period \(last.period)")
             }
@@ -88,16 +78,6 @@ struct BurstReader {
         }
         if let last = bursts.last, words.count / Self.bytesPerFrame - last.start > last.period * 3 / 2 {
             faults.append("the end: \(words.count / Self.bytesPerFrame - last.start) frames after the last burst's start")
-        }
-    }
-
-    /// A cold opening's pause bursts come evenly, as the first two are spaced, and the stream's first
-    /// burst no later after the last of them.
-    private mutating func openingGap(before frame: Int) {
-        guard pauseStarts.count >= 2, let last = pauseStarts.last else { return }
-        let spacing = pauseStarts[1] - pauseStarts[0]
-        if frame - last > spacing * 3 / 2 {
-            faults.append("frame \(frame): a gap in the opening's pause bursts, \(frame - last) frames after the last")
         }
     }
 

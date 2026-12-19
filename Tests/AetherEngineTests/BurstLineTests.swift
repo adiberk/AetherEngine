@@ -84,9 +84,8 @@ final class BurstLineTests: XCTestCase {
         /// Pieces laid as silence for want of the track.
         private(set) var dry = 0
 
-        init(_ silence: SilentFrames.Silence, source: any TrackSource = ClipSource(), pauses: TimeInterval = 0,
-             opening: TimeInterval = OpeningSilence.warm) {
-            line = BurstLine(silence: silence, source: source, pauses: pauses, opening: opening)
+        init(_ silence: SilentFrames.Silence, source: any TrackSource = ClipSource(), opening: TimeInterval = OpeningSilence.warm) {
+            line = BurstLine(silence: silence, source: source, opening: opening)
         }
 
         mutating func play(_ seconds: TimeInterval) {
@@ -199,33 +198,29 @@ final class BurstLineTests: XCTestCase {
         assertPlaced(bursts, from: joined, by: early, track)
     }
 
-    /// From cold: pause bursts for their time, then the track's silence for the cold opening, then the
-    /// track on its anchor; the reader takes the pause bursts only before the stream's first burst. For
-    /// TrueHD the same opening, the MAT frames starting where the pause bursts end.
-    func testAColdOpeningIsPauseBurstsThenTheTracksSilence() throws {
+    /// From cold: the track's silence from the stream's first burst for the cold opening, no pause
+    /// burst anywhere (the reader faults one), then the track on its anchor. For TrueHD the same
+    /// opening, its MAT frames from the first, decoded whole.
+    func testAColdOpeningIsTheTracksSilenceFromItsFirstBurst() throws {
         let track = Self.dolbyPlus
-        var stream = Stream(track.silence, source: track.source(), pauses: OpeningSilence.coldPauses, opening: OpeningSilence.fromCold)
-        let pausesEnd = Carrier.frames(OpeningSilence.coldPauses)
-        XCTAssertEqual(stream.line.trackMayStart, pausesEnd + Carrier.frames(OpeningSilence.fromCold))
+        var stream = Stream(track.silence, source: track.source(), opening: OpeningSilence.fromCold)
+        XCTAssertEqual(stream.line.trackMayStart, Carrier.frames(OpeningSilence.fromCold))
         let anchor = stream.anchor(film: 0, ahead: stream.line.trackMayStart + 500)
         stream.line.run(from: anchor)
-        stream.play(OpeningSilence.coldPauses + OpeningSilence.fromCold + 1)
-        let reader = BurstReader(stream.carrier)
-        XCTAssertEqual(reader.pauses, Int(pausesEnd) / BurstLine.pauseBurstFrames, "a pause burst every \(BurstLine.pauseBurstFrames) frames")
-        XCTAssertEqual(reader.bursts.first?.start, Int(pausesEnd), "the silence right after the pause bursts")
+        stream.play(OpeningSilence.fromCold + 1)
+        XCTAssertEqual(BurstReader(stream.carrier).bursts.first?.start, 0, "the silence from the first frame")
         let bursts = read(stream, [track], silences: [track.silence])
-        XCTAssertGreaterThanOrEqual(silenceBefore(bursts, from: pausesEnd) ?? 0, Carrier.frames(OpeningSilence.fromCold))
+        XCTAssertGreaterThanOrEqual(silenceBefore(bursts, from: 0) ?? 0, Carrier.frames(OpeningSilence.fromCold))
         assertPlaced(bursts, from: 0, by: anchor, track)
 
-        var trueHD = Stream(try PassthroughClip.silence("passthrough-truehd.mka", as: .trueHD), pauses: OpeningSilence.coldPauses, opening: OpeningSilence.fromCold)
-        trueHD.play(OpeningSilence.coldPauses + 1)
+        var trueHD = Stream(try PassthroughClip.silence("passthrough-truehd.mka", as: .trueHD), opening: OpeningSilence.fromCold)
+        trueHD.play(1)
         let mat = BurstReader(trueHD.carrier)
         XCTAssertEqual(mat.faults, [])
-        XCTAssertEqual(mat.pauses, Int(pausesEnd) / BurstLine.pauseBurstFrames)
-        XCTAssertEqual(mat.bursts.first?.start, Int(pausesEnd), "TrueHD: the MAT frames right after the pause bursts")
+        XCTAssertEqual(mat.bursts.first?.start, 0, "TrueHD: the MAT frames from the first frame")
         XCTAssertTrue(mat.bursts.allSatisfy { $0.dataType == 22 })
         let decoded = try DecodedSound(.trueHD, mat.units)
-        XCTAssertEqual(decoded.samples, mat.units.count * SilentTrueHD.samplesPerUnit, "TrueHD's silence decoded whole after the pauses")
+        XCTAssertEqual(decoded.samples, mat.units.count * SilentTrueHD.samplesPerUnit, "TrueHD's silence decoded whole")
     }
 
     /// Pause, then play: silence from the next burst, and play goes on from where the sound stopped,

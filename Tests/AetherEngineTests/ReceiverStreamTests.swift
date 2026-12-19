@@ -28,7 +28,7 @@ final class ReceiverStreamTests: XCTestCase {
 
     private func stream(on recorder: RecordingOutput, source: any TrackSource = ClipSource()) -> ReceiverStream {
         let told = told
-        return ReceiverStream(silence: Self.silence, source: source, pauses: 0, opening: OpeningSilence.warm, output: recorder,
+        return ReceiverStream(silence: Self.silence, source: source, opening: OpeningSilence.warm, output: recorder,
                               callbacks: callbacks, tell: { told.add($0) })
     }
 

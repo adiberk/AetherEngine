@@ -82,10 +82,9 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
     private var chose: Opening?
     private var newest: ReceiverStream?
 
-    /// What an open that sends chose before its track may start, in seconds: pause bursts, then the
-    /// track's silence. Both nothing when a kept stream goes on in the same silence.
+    /// What an open that sends chose before its track may start: the track's silence, in seconds;
+    /// nothing when a kept stream goes on in the same silence.
     struct Opening: Equatable, Sendable {
-        let pauses: TimeInterval
         let silence: TimeInterval
     }
 
@@ -159,12 +158,12 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
 
     /// How long a stream opening from rest is silence first: warm while the receiver was sent this
     /// format's bursts within `OpeningSilence.staysWarmFor`, five seconds after another format's, else
-    /// from cold, with pause bursts before it.
-    private func openingFromRest(for silence: SilentFrames.Silence) -> (pauses: TimeInterval, opening: TimeInterval) {
+    /// from cold.
+    private func openingFromRest(for silence: SilentFrames.Silence) -> TimeInterval {
         guard let last = lastSent, now().timeIntervalSince(last.closed) <= OpeningSilence.staysWarmFor else {
-            return (OpeningSilence.coldPauses, OpeningSilence.fromCold)
+            return OpeningSilence.fromCold
         }
-        return (0, Self.opening(after: last.silence, before: silence))
+        return Self.opening(after: last.silence, before: silence)
     }
 
     /// The opening between one silence and the next on a stream the receiver is decoding: another
@@ -188,11 +187,11 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
         }
         if current.silence == silence {
             current.stream.read(from: source)
-            chose = Opening(pauses: 0, silence: 0)
+            chose = Opening(silence: 0)
         } else {
             let opening = Self.opening(after: current.silence, before: silence)
             current.stream.change(to: silence, source: source, opening: opening)
-            chose = Opening(pauses: 0, silence: opening)
+            chose = Opening(silence: opening)
         }
         current.silence = silence
         current.heard = heard
@@ -203,13 +202,13 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
     /// Caller holds `lock`.
     private func openStream(_ silence: SilentFrames.Silence, source: any TrackSource,
                             heard: @escaping @Sendable (ReceiverSoundHeard) -> Void) {
-        let (pauses, opening) = openingFromRest(for: silence)
+        let opening = openingFromRest(for: silence)
         streamsOpened += 1
         let number = streamsOpened
-        let stream = ReceiverStream(silence: silence, source: source, pauses: pauses, opening: opening, output: makeOutput(),
+        let stream = ReceiverStream(silence: silence, source: source, opening: opening, output: makeOutput(),
                                     callbacks: callbacks) { [weak self] event in self?.streamSaid(event, number: number) }
         opened = Opened(stream: stream, number: number, silence: silence, heard: heard)
-        chose = Opening(pauses: pauses, silence: opening)
+        chose = Opening(silence: opening)
         newest = stream
         stream.start()
     }

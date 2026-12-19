@@ -77,27 +77,26 @@ final class ReceiverSoundTests: XCTestCase {
     /// seconds after another format's; cold again past the minute.
     func testTheOpeningComesFromWhatWasLastSentAndWhen() async {
         let sound = sound()
-        let cold = OpeningSilence.coldPauses + OpeningSilence.fromCold
+        let cold = OpeningSilence.fromCold
         let verdict = await open(sound, Self.dolbyPlus)
         XCTAssertEqual(verdict, .sends(.dolbyDigitalPlus, SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 48_000, channels: 6)!))
         XCTAssertEqual(Self.seconds(sound.trackMayStart), cold, "from cold")
-        XCTAssertEqual(sound.lastOpening, .init(pauses: OpeningSilence.coldPauses, silence: OpeningSilence.fromCold),
-                       "pause bursts only from cold")
+        XCTAssertEqual(sound.lastOpening, .init(silence: OpeningSilence.fromCold))
         await close(sound)
         kept.pass(30)
         _ = await open(sound, Self.dolbyPlus)
         XCTAssertEqual(Self.seconds(sound.trackMayStart), OpeningSilence.warm, "warm within a minute")
-        XCTAssertEqual(sound.lastOpening, .init(pauses: 0, silence: OpeningSilence.warm))
+        XCTAssertEqual(sound.lastOpening, .init(silence: OpeningSilence.warm))
         await close(sound)
         kept.pass(30)
         _ = await open(sound, Self.dts)
         XCTAssertEqual(Self.seconds(sound.trackMayStart), OpeningSilence.afterAnotherFormat, "after another format")
-        XCTAssertEqual(sound.lastOpening, .init(pauses: 0, silence: OpeningSilence.afterAnotherFormat))
+        XCTAssertEqual(sound.lastOpening, .init(silence: OpeningSilence.afterAnotherFormat))
         await close(sound)
         kept.pass(OpeningSilence.staysWarmFor + 1)
         _ = await open(sound, Self.dts)
         XCTAssertEqual(Self.seconds(sound.trackMayStart), cold, "cold past the minute")
-        XCTAssertEqual(sound.lastOpening, .init(pauses: OpeningSilence.coldPauses, silence: OpeningSilence.fromCold))
+        XCTAssertEqual(sound.lastOpening, .init(silence: OpeningSilence.fromCold))
         await close(sound)
         XCTAssertEqual(kept.outputs.count, 4)
     }
@@ -112,11 +111,11 @@ final class ReceiverSoundTests: XCTestCase {
         _ = await open(sound, Self.dolbyPlus, source: ClipSource())
         XCTAssertEqual(kept.outputs.count, 1, "the same stream")
         XCTAssertEqual(Self.seconds(sound.trackMayStart), first, "no new opening in the same silence")
-        XCTAssertEqual(sound.lastOpening, .init(pauses: 0, silence: 0))
+        XCTAssertEqual(sound.lastOpening, .init(silence: 0))
         _ = await open(sound, Self.dts)
         XCTAssertEqual(kept.outputs.count, 1)
         XCTAssertGreaterThanOrEqual(Self.seconds(sound.trackMayStart) ?? 0, OpeningSilence.afterAnotherFormat, "another format's opening")
-        XCTAssertEqual(sound.lastOpening, .init(pauses: 0, silence: OpeningSilence.afterAnotherFormat))
+        XCTAssertEqual(sound.lastOpening, .init(silence: OpeningSilence.afterAnotherFormat))
         let counted = sound.counted
         await close(sound)
         XCTAssertGreaterThan(counted?.pieces ?? 0, 0)
@@ -192,7 +191,7 @@ final class ReceiverSoundTests: XCTestCase {
         XCTAssertEqual(verdict, .decodes(.notThisStream(.trueHD)))
         XCTAssertTrue(stoppedFirst, "closed before the verdict came back")
         _ = await open(sound, Self.dolbyPlus)
-        XCTAssertEqual(Self.seconds(sound.trackMayStart), OpeningSilence.coldPauses + OpeningSilence.fromCold, "decoded sound came between")
+        XCTAssertEqual(Self.seconds(sound.trackMayStart), OpeningSilence.fromCold, "decoded sound came between")
         await close(sound)
     }
 

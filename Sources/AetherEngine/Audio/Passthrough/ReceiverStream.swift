@@ -110,21 +110,20 @@ final class ReceiverStream: @unchecked Sendable {
     /// the host time it plays at. Placed as soon as the output's clock runs.
     private var unplacedRun: (film: Int64, hostTime: CMTime)?
 
-    /// A stream of `source`'s track that opens with `pauses` seconds of pause bursts, then `silence`
-    /// for `opening` seconds (`OpeningSilence`), on `output`; what it tells goes to `tell`, on
-    /// `callbacks`.
-    init(silence: SilentFrames.Silence, source: any TrackSource, pauses: TimeInterval, opening: TimeInterval,
+    /// A stream of `source`'s track that opens with `silence` for `opening` seconds (`OpeningSilence`),
+    /// on `output`; what it tells goes to `tell`, on `callbacks`.
+    init(silence: SilentFrames.Silence, source: any TrackSource, opening: TimeInterval,
          output: any ReceiverOutput, callbacks: DispatchQueue, tell: @escaping @Sendable (Event) -> Void) {
         self.output = output
         self.callbacks = callbacks
         self.tell = tell
-        line = BurstLine(silence: silence, source: source, pauses: pauses, opening: opening)
+        line = BurstLine(silence: silence, source: source, opening: opening)
         output.onSystemFlush { [weak self] frame in
             guard let self else { return }
             queue.async { [weak self] in self?.systemFlushed(from: frame) }
         }
-        EngineLog.emit("[Passthrough] stream opened: \(silence.format.rawValue) silence, \(pauses) s of pause bursts, "
-                       + "\(opening) s before the track", category: .engine)
+        EngineLog.emit("[Passthrough] stream opened: \(silence.format.rawValue) silence, \(opening) s before the track",
+                       category: .engine)
     }
 
     /// Fills the first `lead`, starts the output's clock, then looks every `look` seconds.
