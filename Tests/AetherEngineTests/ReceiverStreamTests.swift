@@ -50,7 +50,7 @@ final class ReceiverStreamTests: XCTestCase {
         var carrier: Data { pieces.reduce(into: Data()) { $0 += $1.words } }
     }
 
-    private static let silence = SilentFrames.silence(for: .dolbyDigitalPlus, like: SilentFrames.dolbyDigitalPlus51)!
+    private static let silence = SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 48_000, channels: 6)!
     private static let lead = Carrier.frames(ReceiverStream.lead)
     private static let period = Int64(6144)
 

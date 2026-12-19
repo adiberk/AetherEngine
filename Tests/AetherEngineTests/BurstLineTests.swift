@@ -45,7 +45,7 @@ final class BurstLineTests: XCTestCase {
             self.packets = packets
             self.numbers = numbers
             self.frames = frames
-            silence = try XCTUnwrap(SilentFrames.silence(for: format, like: packets[0]), clip)
+            silence = try PassthroughClip.silence("\(clip).mka", as: format)
         }
 
         /// Packets from the `k`-th on, each placed on the film's clock by its number.
@@ -214,9 +214,7 @@ final class BurstLineTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(silenceBefore(bursts, from: pausesEnd) ?? 0, Carrier.frames(OpeningSilence.fromCold))
         assertPlaced(bursts, from: 0, by: anchor, track)
 
-        let units = try PassthroughClip.packets(PassthroughClip.url("passthrough-truehd.mka")).flatMap(PassthroughClip.units).map { Data($0) }
-        let sync = try XCTUnwrap(units.firstIndex { $0.count > 8 && $0[$0.startIndex + 4] == 0xF8 && $0[$0.startIndex + 5] == 0x72 })
-        var trueHD = Stream(try XCTUnwrap(SilentFrames.silence(for: .trueHD, like: units[sync])), pauses: OpeningSilence.coldPauses, opening: OpeningSilence.fromCold)
+        var trueHD = Stream(try PassthroughClip.silence("passthrough-truehd.mka", as: .trueHD), pauses: OpeningSilence.coldPauses, opening: OpeningSilence.fromCold)
         trueHD.play(OpeningSilence.coldPauses + 1)
         let mat = BurstReader(trueHD.carrier)
         XCTAssertEqual(mat.faults, [])
@@ -440,7 +438,7 @@ final class BurstLineTests: XCTestCase {
         }
         let sync = try XCTUnwrap(units.firstIndex(where: isMajorSync))
         let trueHD = Array(units[sync...])
-        let silence = try XCTUnwrap(SilentFrames.silence(for: .trueHD, like: trueHD[0]))
+        let silence = try PassthroughClip.silence("passthrough-truehd.mka", as: .trueHD)
         XCTAssertEqual(silence.layout, .surround51)
 
         var stream = Stream(track.silence)

@@ -14,6 +14,10 @@ protocol CarrierSession: AnyObject {
     var ioBufferDuration: TimeInterval { get }
     /// Whether the sound leaves by HDMI and not over AirPlay: the only place bursts may go.
     var leavesByHDMI: Bool { get }
+    /// The channels the HDMI output port reports (the route's, not the session's), nil with no HDMI
+    /// port. After another app's sound it read six where the working state read two, while the
+    /// session's own rate and channels read the same in both (2026-12-18).
+    var hdmiPortChannels: Int? { get }
     /// Multichannel content off, the rate, the session active, the channels: in that order.
     func ask(multichannel: Bool, sampleRate: Double, channels: Int?, activate: Bool) throws
 }
@@ -23,6 +27,10 @@ extension AVAudioSession: CarrierSession {
     var leavesByHDMI: Bool {
         let ports = currentRoute.outputs.map(\.portType)
         return ports.contains(.HDMI) && !ports.contains(.airPlay)
+    }
+
+    var hdmiPortChannels: Int? {
+        currentRoute.outputs.first { $0.portType == .HDMI }?.channels?.count
     }
 
     func ask(multichannel: Bool, sampleRate: Double, channels: Int?, activate: Bool) throws {
@@ -392,6 +400,26 @@ final class PassthroughCarrier: @unchecked Sendable {
                        + "io=\(String(format: "%.4f", session.ioBufferDuration)) -> \(verdict)", category: .engine)
         if case .refused = verdict { putBack(session) }
         return verdict
+    }
+
+    /// The carrier for the receiver's stream: `hold()`, asked only while the sound leaves by HDMI, and
+    /// refused, with the carrier given back, while the HDMI port reads more channels than the carrier
+    /// has (rule 3 of HomeTV's `docs/plans/passthrough-one-stream.md`: the state another app's sound
+    /// left the link in, where every burst was static until the Apple TV restarted). The lead-in's
+    /// loads still ask `hold()` alone; the two become one when the lead-in goes.
+    func holdForStream() -> Verdict {
+        if let session, !session.leavesByHDMI {
+            EngineLog.emit("[Passthrough] carrier not asked: the sound doesn't leave by HDMI", category: .engine)
+            return .refused(.notHDMI)
+        }
+        let verdict = hold()
+        guard verdict == .held, let session, let channels = session.hdmiPortChannels, channels > Carrier.channels else {
+            return verdict
+        }
+        lock.withLock { putBack(session) }
+        EngineLog.emit("[Passthrough] carrier refused: the HDMI port reads \(channels) channels, the link heard other sound; "
+                       + "given back", category: .engine)
+        return .refused(.linkHeardOtherSound(portChannels: channels))
     }
 
     /// Gives the carrier back, if it is held: the rate, channels and multichannel setting from before.

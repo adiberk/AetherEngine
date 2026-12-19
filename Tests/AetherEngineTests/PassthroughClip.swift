@@ -27,6 +27,24 @@ enum PassthroughClip {
         return out
     }
 
+    /// The first audio stream's parameters, as a host reads them to judge the track.
+    static func track(_ url: URL) throws -> PassthroughTrack {
+        let demuxer = Demuxer()
+        try demuxer.open(url: url)
+        defer { demuxer.close() }
+        guard let stream = demuxer.stream(at: demuxer.firstAudioStreamIndexByType) else { throw CocoaError(.fileReadCorruptFile) }
+        return PassthroughTrack(stream.pointee.codecpar.pointee)
+    }
+
+    /// The silence the verdict gives the clip's track, from its parameters.
+    static func silence(_ name: String, as format: PassthroughFormat) throws -> SilentFrames.Silence {
+        let track = try track(url(name))
+        guard let silence = SilentFrames.silence(for: format, sampleRate: Int(track.sampleRate), channels: Int(track.channels)) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return silence
+    }
+
     /// TrueHD's access units, each by its own length field.
     static func units(_ stream: Data) -> [Data] {
         var at = stream.startIndex

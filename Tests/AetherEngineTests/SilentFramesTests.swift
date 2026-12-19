@@ -4,8 +4,8 @@ import AetherLibavcodec
 
 /// The silence a receiver is sent in place of a track (`SilentFrames`, `SilentTrueHD`): each frame is
 /// silence to a decoder, its header says the layout it is filed under, it packs as one whole burst of
-/// its format, TrueHD's loop sent round is FFmpeg's own silent stream, and a track's layout is read from
-/// its first frame.
+/// its format, TrueHD's loop sent round is FFmpeg's own silent stream, and a track's silence is chosen by
+/// its parameters.
 final class SilentFramesTests: XCTestCase {
     private static let filed: [(PassthroughFormat, SilentFrames.Layout)] = [
         (.dolbyDigital, .surround51), (.dolbyDigital, .stereo),
@@ -20,7 +20,7 @@ final class SilentFramesTests: XCTestCase {
     func testEveryFrameIsSilenceInTheLayoutItIsFiledUnder() throws {
         for (format, layout) in Self.filed {
             let frame = SilentFrames.frame(format, layout)
-            XCTAssertEqual(SilentFrames.layout(of: [UInt8](frame), format: format), layout, "\(format) \(layout): its header")
+            XCTAssertEqual(SilentFrameHeader.layout(of: [UInt8](frame), format: format), layout, "\(format) \(layout): its header")
             let packets: [Data]
             if format == .trueHD {
                 var units = SilentTrueHD(loop: frame, timing: 0)
@@ -64,58 +64,40 @@ final class SilentFramesTests: XCTestCase {
         }
     }
 
-    func testATracksLayoutIsReadFromItsFirstFrame() throws {
+    /// A track's silence by its parameters, as the verdict reads them: the committed clips (5.1, their
+    /// headers say so too) get 5.1; two channels get stereo; every other layout gets 5.1, there being no
+    /// frame of it (7.1 Dolby Digital Plus, mono); DTS has the one 5.1 core frame whatever its layout.
+    func testATracksSilenceIsInItsLayoutOr51() throws {
         for (clip, format) in [("passthrough-ac3", PassthroughFormat.dolbyDigital), ("passthrough-eac3", .dolbyDigitalPlus),
                                ("passthrough-dts", .dts), ("passthrough-dtshd", .dts), ("passthrough-truehd", .trueHD)] {
             let first = try XCTUnwrap(PassthroughClip.packets(PassthroughClip.url("\(clip).mka")).first)
-            XCTAssertEqual(SilentFrames.layout(of: [UInt8](first), format: format), .surround51, clip)
-            let silence = try XCTUnwrap(SilentFrames.silence(for: format, like: first), clip)
+            XCTAssertEqual(SilentFrameHeader.layout(of: [UInt8](first), format: format), .surround51, clip)
+            let silence = try PassthroughClip.silence("\(clip).mka", as: format)
             XCTAssertEqual(silence.layout, .surround51, clip)
             XCTAssertEqual(silence.frame, SilentFrames.frame(format, .surround51), clip)
         }
-        let stereo = try XCTUnwrap(SilentFrames.silence(for: .dolbyDigitalPlus, like: SilentFrames.dolbyDigitalPlusStereo))
-        XCTAssertEqual(stereo.layout, .stereo)
-        XCTAssertEqual(stereo.frame, SilentFrames.dolbyDigitalPlusStereo)
-
-        // A 7.1 Dolby Digital Plus packet: an independent 5.1 frame and a dependent frame (strmtyp 1)
-        // after it with the other two channels. There is no 7.1 frame: 5.1 stands in, said so.
-        var dependent = [UInt8](SilentFrames.dolbyDigitalPlusStereo)
-        dependent[2] = dependent[2] & 0x3F | 0x40
-        let sevenOne = SilentFrames.dolbyDigitalPlus51 + Data(dependent)
-        XCTAssertNil(SilentFrames.layout(of: [UInt8](sevenOne), format: .dolbyDigitalPlus), "a dependent frame carries more channels than 5.1")
-        XCTAssertEqual(SilentFrames.silence(for: .dolbyDigitalPlus, like: sevenOne)?.frame, SilentFrames.dolbyDigitalPlus51)
-
-        // A stereo DTS core (AMODE 2): only the 5.1 frame exists.
-        var dtsStereo = [UInt8](SilentFrames.dts51)
-        dtsStereo[7] = dtsStereo[7] & 0xF0
-        dtsStereo[8] = dtsStereo[8] & 0x3F | 0x80
-        XCTAssertNil(SilentFrames.layout(of: dtsStereo, format: .dts))
-        XCTAssertEqual(SilentFrames.silence(for: .dts, like: Data(dtsStereo))?.frame, SilentFrames.dts51)
+        for format in [PassthroughFormat.dolbyDigital, .dolbyDigitalPlus, .trueHD] {
+            XCTAssertEqual(SilentFrames.silence(for: format, sampleRate: 48_000, channels: 2)?.frame, SilentFrames.frame(format, .stereo))
+            for channels in [1, 3, 8] {
+                XCTAssertEqual(SilentFrames.silence(for: format, sampleRate: 48_000, channels: channels)?.frame,
+                               SilentFrames.frame(format, .surround51), "\(format), \(channels) channels")
+            }
+        }
+        XCTAssertEqual(SilentFrames.silence(for: .dts, sampleRate: 48_000, channels: 2)?.layout, .surround51, "the one DTS frame")
     }
 
     /// A track at a rate there is no frame of gets no silence: silence at another rate was never heard,
-    /// and TrueHD's units count their time in the track's samples. Each rate here is one that
-    /// `PassthroughFormat.packs` lets through today, or a header's other values.
+    /// and TrueHD's units count their time in the track's samples. A DTS track at 96 kHz by its
+    /// parameters carries a 48 kHz core, which its bursts are timed by, and gets the core's silence.
     func testATrackAtARateThereIsNoFrameOfGetsNoSilence() {
-        func with(_ frame: Data, byte: Int, mask: UInt8, value: UInt8) -> Data {
-            var bytes = [UInt8](frame)
-            bytes[byte] = bytes[byte] & ~mask | value
-            return Data(bytes)
-        }
         for format in [PassthroughFormat.dolbyDigital, .dolbyDigitalPlus, .dts, .trueHD] {
-            XCTAssertNotNil(SilentFrames.silence(for: format, like: SilentFrames.frame(format, .surround51)), "\(format) at 48 kHz")
+            XCTAssertNotNil(SilentFrames.silence(for: format, sampleRate: 48_000, channels: 6), "\(format) at 48 kHz")
         }
-        // Dolby Digital at 44.1 kHz (fscod 1); Dolby Digital Plus at 24 kHz (fscod 3, fscod2 0).
-        XCTAssertNil(SilentFrames.silence(for: .dolbyDigital, like: with(SilentFrames.dolbyDigital51, byte: 4, mask: 0xC0, value: 0x40)))
-        XCTAssertNil(SilentFrames.silence(for: .dolbyDigitalPlus, like: with(SilentFrames.dolbyDigitalPlus51, byte: 4, mask: 0xF0, value: 0xC0)))
-        // A DTS core at 96 kHz (SFREQ 14), whose bursts the packer takes.
-        XCTAssertNil(SilentFrames.silence(for: .dts, like: with(SilentFrames.dts51, byte: 8, mask: 0x3C, value: 14 << 2)))
-        // TrueHD at 96 kHz (code 1) and 44.1 kHz (8), both let through.
-        XCTAssertNil(SilentFrames.silence(for: .trueHD, like: with(SilentFrames.trueHD51, byte: 8, mask: 0xF0, value: 0x10)))
-        XCTAssertNil(SilentFrames.silence(for: .trueHD, like: with(SilentFrames.trueHD51, byte: 8, mask: 0xF0, value: 0x80)))
-        // TrueHD whose first unit isn't a major sync: its rate can't be read.
-        let loop = [UInt8](SilentFrames.trueHD51)
-        let firstUnit = ((Int(loop[0]) << 8 | Int(loop[1])) & 0x0FFF) * 2
-        XCTAssertNil(SilentFrames.silence(for: .trueHD, like: Data(loop[firstUnit...])))
+        XCTAssertNil(SilentFrames.silence(for: .dolbyDigital, sampleRate: 44_100, channels: 6))
+        XCTAssertNil(SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 24_000, channels: 6))
+        XCTAssertNil(SilentFrames.silence(for: .trueHD, sampleRate: 96_000, channels: 6))
+        XCTAssertNil(SilentFrames.silence(for: .trueHD, sampleRate: 44_100, channels: 6))
+        XCTAssertNil(SilentFrames.silence(for: .dts, sampleRate: 44_100, channels: 6))
+        XCTAssertEqual(SilentFrames.silence(for: .dts, sampleRate: 96_000, channels: 6)?.frame, SilentFrames.dts51)
     }
 }

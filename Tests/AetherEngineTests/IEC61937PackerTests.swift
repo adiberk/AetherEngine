@@ -279,35 +279,8 @@ final class IEC61937PackerTests: XCTestCase {
                        .refused(.outputRefused(sampleRate: 96_000, channels: 2)))
     }
 
-    /// An audio session that grants what it's asked, or stays as Continuous Audio Connection keeps it.
-    private final class FakeSession: CarrierSession {
-        var preferredSampleRate = 48_000.0
-        var preferredOutputNumberOfChannels = 6
-        var supportsMultichannelContent = true
-        var sampleRate = 48_000.0
-        var outputNumberOfChannels = 6
-        var maximumOutputNumberOfChannels = 8
-        var ioBufferDuration = 0.0213
-        var wrapsInMAT = false
-        var asks = 0
-        var leavesByHDMI = true
-
-        func ask(multichannel: Bool, sampleRate: Double, channels: Int?, activate: Bool) throws {
-            asks += 1
-            supportsMultichannelContent = multichannel
-            preferredSampleRate = sampleRate
-            if let channels { preferredOutputNumberOfChannels = channels }
-            if wrapsInMAT {
-                (self.sampleRate, outputNumberOfChannels, ioBufferDuration) = (48_000, 32, 0.0200)
-            } else {
-                self.sampleRate = sampleRate
-                outputNumberOfChannels = min(channels ?? outputNumberOfChannels, maximumOutputNumberOfChannels)
-            }
-        }
-    }
-
     func testTheCarrierIsHeldUntilItIsGivenBackAndAskingAgainChangesNothing() {
-        let session = FakeSession()
+        let session = FakeCarrierSession()
         let carrier = PassthroughCarrier(session: session)
         XCTAssertEqual(carrier.hold(), .held)
         XCTAssertTrue(carrier.isHeld)
@@ -329,7 +302,7 @@ final class IEC61937PackerTests: XCTestCase {
     }
 
     func testARefusedCarrierLeavesNothingChanged() {
-        let session = FakeSession()
+        let session = FakeCarrierSession()
         session.wrapsInMAT = true
         let carrier = PassthroughCarrier(session: session)
         XCTAssertEqual(carrier.hold(), .refused(.outputWrapsInDolbyMAT))
@@ -394,7 +367,7 @@ final class IEC61937PackerTests: XCTestCase {
     func testAHandOverWaitsForTheLeadInsMinimumThenEndsOnItsLastWholeBurstAndWaitsForItToLeave() async {
         let output = FakeQuietOutput()
         let clock = TestClock()
-        let carrier = PassthroughCarrier(session: FakeSession(), quietOutput: output, now: { clock.now })
+        let carrier = PassthroughCarrier(session: FakeCarrierSession(), quietOutput: output, now: { clock.now })
         carrier.handOverWay = .drained
         carrier.leadInBursts = .pauseBursts
         carrier.leadInMinimum = 1.5
@@ -422,7 +395,7 @@ final class IEC61937PackerTests: XCTestCase {
     }
 
     func testALeadInStopsAtOnceWhenTheOutputIsTakenOrLeavesHDMIAndTheNextPlayOwesOne() {
-        let session = FakeSession()
+        let session = FakeCarrierSession()
         let output = FakeQuietOutput()
         let carrier = PassthroughCarrier(session: session, quietOutput: output)
         carrier.leadInBursts = .pauseBursts
@@ -446,7 +419,7 @@ final class IEC61937PackerTests: XCTestCase {
     func testByDefaultALoadsLeadInPlaysOnUntilTheTracksSoundAndAPausesIsPlayedOutFirst() async {
         let output = FakeQuietOutput()
         let clock = TestClock()
-        let carrier = PassthroughCarrier(session: FakeSession(), quietOutput: output, now: { clock.now })
+        let carrier = PassthroughCarrier(session: FakeCarrierSession(), quietOutput: output, now: { clock.now })
         let film = ObjectIdentifier(output)
         XCTAssertEqual(carrier.handOverWay, .byCause, "each as heard clean on the owner's bar (2026-12-17)")
         carrier.leadInBursts = .pauseBursts
@@ -489,7 +462,7 @@ final class IEC61937PackerTests: XCTestCase {
 
     func testAHandOverThatNeverHearsItsEndGoesOnAfterItsLimit() async {
         let output = FakeQuietOutput()
-        let carrier = PassthroughCarrier(session: FakeSession(), quietOutput: output)
+        let carrier = PassthroughCarrier(session: FakeCarrierSession(), quietOutput: output)
         carrier.handOverWay = .drained
         carrier.leadInBursts = .pauseBursts
         carrier.playOutLimit = 0.05
@@ -522,7 +495,7 @@ final class IEC61937PackerTests: XCTestCase {
     }
 
     func testALeadInPlaysOnlyWhenChosenOnAHeldCarrierWithNothingRendering() {
-        let session = FakeSession()
+        let session = FakeCarrierSession()
         let output = FakeQuietOutput()
         let carrier = PassthroughCarrier(session: session, quietOutput: output)
         let film = ObjectIdentifier(output)
@@ -544,7 +517,7 @@ final class IEC61937PackerTests: XCTestCase {
     }
 
     func testALoadsLeadInGivesWayOnlyToItsLoadsStartAndAPausesOnlyAsItPlaysOn() async {
-        let session = FakeSession()
+        let session = FakeCarrierSession()
         let output = FakeQuietOutput()
         let carrier = PassthroughCarrier(session: session, quietOutput: output)
         carrier.handOverWay = .drained
@@ -585,7 +558,7 @@ final class IEC61937PackerTests: XCTestCase {
 
     func testADTSTitlesLeadInIsMadeForDTSAtItsLoadAndItsPauses() async {
         let output = FakeQuietOutput()
-        let carrier = PassthroughCarrier(session: FakeSession(), quietOutput: output)
+        let carrier = PassthroughCarrier(session: FakeCarrierSession(), quietOutput: output)
         carrier.handOverWay = .drained
         carrier.leadInBursts = .encodedSilence
         XCTAssertEqual(carrier.hold(), .held)
@@ -601,7 +574,7 @@ final class IEC61937PackerTests: XCTestCase {
     }
 
     func testACarrierRefusedOnAskingAgainStopsTheLeadIn() {
-        let session = FakeSession()
+        let session = FakeCarrierSession()
         let output = FakeQuietOutput()
         let carrier = PassthroughCarrier(session: session, quietOutput: output)
         carrier.leadInBursts = .pauseBursts

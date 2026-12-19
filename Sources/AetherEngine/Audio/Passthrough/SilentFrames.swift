@@ -6,9 +6,9 @@ import Foundation
 /// Measured on a soundbar with counting clips (2026-12-17): encoded silence of the track's codec in the
 /// same unbroken stream loses nothing of the track behind it, where one missing burst, or pause bursts,
 /// cost about three seconds. Its bitrate need not be the track's; its channel layout should be (stereo
-/// silence in front of a 5.1 track lost 0.8 s); a DTS core's silence serves DTS-HD MA and DTS:X. Its
-/// sample rate must be: a track at another rate gets none, since silence at another rate was never
-/// heard and TrueHD's units count their time in the track's samples.
+/// silence in front of a 5.1 track lost 0.8 s); a DTS core's silence serves DTS-HD MA and DTS:X. The
+/// rate its bursts are timed by must be: a track at another rate gets none, since silence at another
+/// rate was never heard and TrueHD's units count their time in the track's samples.
 ///
 /// Each frame is an encoder's output for no input, made by `Scripts/make-silent-frames.sh` (FFmpeg
 /// 9.0.2 from `anullsrc` at 48 kHz): no one's sound, and nothing of FFmpeg's code. The Dolby Digital
@@ -32,46 +32,22 @@ enum SilentFrames {
     /// The sample rate every frame here is in.
     static let rate = 48_000
 
-    /// The silence for a track of `format` whose first packet is `first`: in the track's layout, or 5.1
-    /// where there is no frame of it (7.1 Dolby Digital Plus, which the encoder can't make; a DTS core
-    /// that isn't 5.1); none for a track whose rate isn't `rate` or can't be read from that packet.
-    static func silence(for format: PassthroughFormat, like first: Data) -> Silence? {
-        let header = [UInt8](first)
-        let trackRate = sampleRate(of: header, format: format)
-        guard trackRate == rate else {
-            EngineLog.emit("[Passthrough] no silent \(format.rawValue) frame at this track's rate (\(trackRate.map(String.init) ?? "unread")): "
-                           + "only \(rate) Hz", category: .session)
+    /// The silence for a track of `format` whose stream is at `sampleRate` with `channels`, as its codec
+    /// parameters say: stereo for two channels, 5.1 for every other layout (it stands in where there is no
+    /// frame of the track's own: 7.1 Dolby Digital Plus, which the encoder can't make, mono, 7.1 TrueHD);
+    /// none where the rate its bursts are timed by isn't `rate`. A DTS track's bursts are timed by its
+    /// core, which the parameters don't give: every DTS track that packs (48 or 96 kHz by its parameters:
+    /// DTS 96/24 and DTS-HD at 96 kHz carry a 48 kHz core) takes the 48 kHz core's silence, the one DTS
+    /// frame there is.
+    static func silence(for format: PassthroughFormat, sampleRate: Int, channels: Int) -> Silence? {
+        let timedBy = format == .dts && format.packs(sampleRate: Int32(sampleRate), profile: 0) ? rate : sampleRate
+        guard timedBy == rate else {
+            EngineLog.emit("[Passthrough] no silent \(format.rawValue) frame at this track's rate (\(sampleRate)): only \(rate) Hz",
+                           category: .session)
             return nil
         }
-        let own = layout(of: header, format: format)
-        if own == nil {
-            EngineLog.emit("[Passthrough] no silent \(format.rawValue) frame for this track's layout: 5.1 silence stands in", category: .session)
-        }
-        let layout = own ?? .surround51
+        let layout: Layout = channels == 2 && format != .dts ? .stereo : .surround51
         return Silence(format: format, layout: layout, frame: frame(format, layout))
-    }
-
-    /// A track's sample rate as its first frame's header says it; nil where it can't be read.
-    static func sampleRate(of frame: [UInt8], format: PassthroughFormat) -> Int? {
-        switch format {
-        case .dolbyDigital, .dolbyDigitalPlus:
-            // fscod; Dolby Digital Plus's 3 says the half rates of fscod2.
-            guard frame.count > 5, frame[0] == 0x0B, frame[1] == 0x77 else { return nil }
-            let code = Int(frame[4] >> 6)
-            if code < 3 { return [48_000, 44_100, 32_000][code] }
-            let half = Int(frame[4] >> 4 & 3)
-            return format == .dolbyDigitalPlus && half < 3 ? [24_000, 22_050, 16_000][half] : nil
-        case .dts:
-            guard frame.count > 8, frame[0] == 0x7F, frame[1] == 0xFE, frame[2] == 0x80, frame[3] == 0x01 else { return nil }
-            let rate = IEC61937Packer.dtsRates[Int(frame[8] >> 2) & 0x0F]
-            return rate > 0 ? rate : nil
-        case .trueHD:
-            // A major sync's audio_sampling_frequency: 48 kHz times two to the code, 44.1 kHz's from 8.
-            guard frame.count > 8, frame[4] == 0xF8, frame[5] == 0x72, frame[6] == 0x6F, frame[7] == 0xBA else { return nil }
-            let code = Int(frame[8] >> 4)
-            if code <= 2 { return 48_000 << code }
-            return (8...10).contains(code) ? 44_100 << (code - 8) : nil
-        }
     }
 
     static func frame(_ format: PassthroughFormat, _ layout: Layout) -> Data {
@@ -84,52 +60,6 @@ enum SilentFrames {
         case (.trueHD, .surround51): return trueHD51
         case (.trueHD, .stereo): return trueHDStereo
         }
-    }
-
-    /// A track's layout as its first frame's header says it, where there is a frame of silence for it.
-    static func layout(of frame: [UInt8], format: PassthroughFormat) -> Layout? {
-        switch format {
-        case .dolbyDigital:
-            // bsid of AC-3, then acmod, the mix levels its value brings, and lfeon.
-            guard frame.count > 7, frame[0] == 0x0B, frame[1] == 0x77, frame[5] >> 3 <= 8 else { return nil }
-            let acmod = Int(frame[6] >> 5)
-            var bit = 51
-            if acmod & 1 == 1, acmod != 1 { bit += 2 }
-            if acmod & 4 == 4 { bit += 2 }
-            if acmod == 2 { bit += 2 }
-            let lfe = frame[bit >> 3] >> (7 - (bit & 7)) & 1 == 1
-            return channels(acmod: acmod, lfe: lfe)
-        case .dolbyDigitalPlus:
-            // An independent frame's acmod and lfeon; a dependent frame after it (strmtyp 1) carries
-            // more channels than it, as a 7.1 track's does.
-            guard frame.count > 5, frame[0] == 0x0B, frame[1] == 0x77, frame[5] >> 3 > 10, frame[2] >> 6 != 1 else { return nil }
-            let size = ((Int(frame[2]) & 7) << 8 | Int(frame[3])) * 2 + 2
-            if frame.count > size + 2, frame[size] == 0x0B, frame[size + 1] == 0x77, frame[size + 2] >> 6 == 1 { return nil }
-            return channels(acmod: Int(frame[4] >> 1 & 7), lfe: frame[4] & 1 == 1)
-        case .dts:
-            // The core's AMODE (three fronts and two surrounds) and LFF.
-            guard frame.count > 10, frame[0] == 0x7F, frame[1] == 0xFE, frame[2] == 0x80, frame[3] == 0x01 else { return nil }
-            let amode = (Int(frame[7]) & 0x0F) << 2 | Int(frame[8]) >> 6
-            let lfe = frame[10] >> 1 & 3 != 0
-            return amode == 9 && lfe ? .surround51 : nil
-        case .trueHD:
-            // The first unit's major sync: the six-channel presentation's channels (the front pair alone,
-            // or with centre, LFE and surrounds); an eight-channel presentation beyond them is another
-            // layout.
-            guard frame.count > 11, frame[4] == 0xF8, frame[5] == 0x72, frame[6] == 0x6F, frame[7] == 0xBA else { return nil }
-            let six = (Int(frame[9]) & 0x0F) << 1 | Int(frame[10]) >> 7
-            let eight = (Int(frame[10]) & 0x1F) << 8 | Int(frame[11])
-            if six == 1, eight <= 1 { return .stereo }
-            if six == 15, eight == 0 || eight == 15 { return .surround51 }
-            return nil
-        }
-    }
-
-    /// Dolby's acmod 2 (left, right) without LFE, or 7 (three fronts, two surrounds) with it.
-    private static func channels(acmod: Int, lfe: Bool) -> Layout? {
-        if acmod == 2, !lfe { return .stereo }
-        if acmod == 7, lfe { return .surround51 }
-        return nil
     }
 
     private static func frame(_ base64: String) -> Data {
