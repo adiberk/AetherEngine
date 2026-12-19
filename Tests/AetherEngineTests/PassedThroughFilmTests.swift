@@ -56,10 +56,12 @@ struct PassedThroughFilmTests {
     @MainActor final class Rig {
         let sound = FakeSound()
         var reading: PictureReading?
+        var onHDMI = true
         var later: [() -> Void] = []
         var orders: [PassedThroughFilm.Order] = []
         lazy var film = PassedThroughFilm(
             sound: sound,
+            soundLeavesByHDMI: { [unowned self] in onHDMI },
             picture: { [unowned self] in reading },
             after: { [unowned self] _, work in later.append(work) },
             order: { [unowned self] in orders.append($0) })
@@ -220,6 +222,52 @@ struct PassedThroughFilmTests {
         try await waitFor { !playing.orders.isEmpty }
         try await Task.yield()
         #expect(playing.orders == [.decode(.streamFailed("gone"))])
+    }
+
+    @Test("The output left (the app off the front, an interruption) ends the stream; back, it opens again from rest and a play waits")
+    func outputLeftAndBack() async throws {
+        let rig = try await Self.playing()
+        rig.film.pictureMoved(Self.at(10, host: 100))
+        rig.film.outputLeft()
+        try await waitFor { rig.sound.words.last == "close" }
+        rig.film.outputChanged()
+        rig.film.pictureMoved(Self.at(11, host: 101))
+        #expect(!rig.film.playAsked())
+        #expect(rig.sound.words == ["open", "run 10.0@100.0", "close"])
+
+        rig.film.outputBack()
+        try await waitFor { rig.sound.opensWaiting == 1 }
+        rig.sound.answer(Self.sends)
+        rig.sound.tell(.openingOver)
+        try await waitFor { rig.orders == [.play] }
+        #expect(rig.sound.words == ["open", "run 10.0@100.0", "close", "open"])
+    }
+
+    @Test("Back from away with the sound off HDMI, the title goes to decoded sound")
+    func backOffHDMIDecodes() async throws {
+        let rig = try await Self.playing()
+        rig.film.outputLeft()
+        rig.onHDMI = false
+        rig.film.outputBack()
+        #expect(rig.orders == [.decode(.notHDMI)])
+    }
+
+    @Test("A title decoded because its sound left HDMI is passed through again when the route is back on HDMI, once")
+    func backOnHDMIPassesThroughAgain() async throws {
+        let rig = try await Self.playing()
+        rig.onHDMI = false
+        rig.film.outputChanged()
+        rig.sound.tell(.decodes(.notHDMI))
+        try await waitFor { rig.orders == [.decode(.notHDMI)] }
+        rig.film.nextTitle()                // the reload at its place, decoded
+        rig.film.loadDecoded()
+        rig.film.outputChanged()
+        #expect(rig.orders == [.decode(.notHDMI)])
+        rig.onHDMI = true
+        rig.film.outputChanged()
+        rig.film.outputChanged()
+        #expect(rig.orders == [.decode(.notHDMI), .passThroughAgain])
+        #expect(rig.sound.words.filter { $0 == "outputChanged" }.count == 1)
     }
 
     @Test("A late verdict for a title the player has moved past is let go")

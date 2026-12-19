@@ -9067,6 +9067,8 @@ public final class AetherEngine: ObservableObject {
             // Off the screen the output may be another app's: a lead-in stops at once, and the title
             // leads in again when it next plays.
             PassthroughCarrier.made?.setAside("the app left the screen")
+            // The native path's stream ends: off the screen the output may be another app's.
+            MainActor.assumeIsolated { self?.passedThroughFilm?.outputLeft() }
             Task { @MainActor in
                 guard let self = self else { return }
                 self.noteDidEnterBackground()
@@ -9088,6 +9090,8 @@ public final class AetherEngine: ObservableObject {
                 // never backgrounded the app (a system alert, a volume HUD), and the user cannot have
                 // reached the output format in that gap, so only a real return forgets the refusal.
                 let returnedFromBackground = self.isBackgrounded
+                // The native path's passed-through title opens again from rest, behind the reset.
+                self.passedThroughFilm?.outputBack()
                 self.isBackgrounded = false
                 if returnedFromBackground { Self.clearPanelRefusalOnForegroundReturn() }
                 self.backgroundActionOwed = false
@@ -9168,6 +9172,7 @@ public final class AetherEngine: ObservableObject {
                     // An idle or failed session has no playback to protect, and a stale BEGAN must not
                     // leave a later session unplayable.
                     if stateEligible { self.noteAudioInterruptionBegan() }
+                    self.passedThroughFilm?.outputLeft()
                     EngineLog.emit("[AetherEngine] AVAudioSession interruption BEGAN reason=\(reason) resumeArmed=\(self.resumeAfterInterruption) otherAudio=\(session.isOtherAudioPlaying) silenceHint=\(session.secondaryAudioShouldBeSilencedHint)", category: .engine)
                 } else {
                     let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume)
@@ -9179,6 +9184,8 @@ public final class AetherEngine: ObservableObject {
                     let backgroundSafe = true
                     #endif
                     let deferredPlay = self.noteAudioInterruptionEnded()
+                    // The native path's passed-through title opens again from rest; a play waits for it.
+                    self.passedThroughFilm?.outputBack()
                     let firing = Self.interruptionEndShouldPlay(
                         armed: self.resumeAfterInterruption, shouldResume: shouldResume,
                         deferredPlay: deferredPlay, backgroundSafe: backgroundSafe)

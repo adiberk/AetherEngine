@@ -53,6 +53,7 @@ extension AetherEngine {
     private func makePassedThroughFilm() -> PassedThroughFilm {
         let film = PassedThroughFilm(
             sound: ReceiverSound(carrier: .shared),
+            soundLeavesByHDMI: { CarrierHold.shared.leavesByHDMI },
             picture: { [weak self] in self?.nativeHost?.pictureReading() },
             after: { delay, work in
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(work) }
@@ -68,6 +69,10 @@ extension AetherEngine {
             nativeHost?.play()
         case .decode(let why):
             moveToDecodedSound(why)
+        case .passThroughAgain:
+            EngineLog.emit("[AetherEngine] the sound leaves by HDMI again: the title is passed through again at its place",
+                           category: .engine)
+            reloadAtItsPlace()
         }
     }
 
@@ -78,11 +83,15 @@ extension AetherEngine {
     func moveToDecodedSound(_ why: AudioPassthroughRefusal) {
         EngineLog.emit("[AetherEngine] the passed-through title goes to decoded sound at its place: \(why)", category: .engine)
         decodesNextLoad = why
+        reloadAtItsPlace()
+    }
+
+    private func reloadAtItsPlace() {
         Task { [weak self] in
             do {
                 try await self?.reloadAtCurrentPosition()
             } catch {
-                EngineLog.emit("[AetherEngine] the reload to decoded sound failed: \(error)", category: .engine)
+                EngineLog.emit("[AetherEngine] the passed-through title's reload at its place failed: \(error)", category: .engine)
             }
         }
     }
