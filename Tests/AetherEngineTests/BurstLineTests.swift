@@ -83,8 +83,6 @@ final class BurstLineTests: XCTestCase {
 
         /// Pieces laid as silence for want of the track.
         private(set) var dry = 0
-        /// Pieces where some of the track was left out because the carrier could not hold it on time.
-        private(set) var overran = 0
 
         init(_ silence: SilentFrames.Silence, source: any TrackSource = ClipSource(), opening: TimeInterval = OpeningSilence.warm) {
             line = BurstLine(silence: silence, source: source, opening: opening)
@@ -94,12 +92,11 @@ final class BurstLineTests: XCTestCase {
             let end = line.position + Carrier.frames(seconds)
             while line.position < end {
                 let piece = line.next()
-                XCTAssertEqual(piece.start, Int64(carrier.count / Carrier.twoChannel.bytesPerFrame), "a piece starts where the last ended")
+                XCTAssertEqual(piece.start, line.carrier.frames(bytes: carrier.count), "a piece starts where the last ended")
                 XCTAssertGreaterThan(piece.bytes.count, 0)
                 carrier += piece.bytes
                 ends.append(carrier.count)
                 if piece.dry { dry += 1 }
-                if piece.overran { overran += 1 }
             }
         }
 
@@ -218,8 +215,9 @@ final class BurstLineTests: XCTestCase {
 
         var trueHD = Stream(try PassthroughClip.silence("passthrough-truehd.mka", as: .trueHD), opening: OpeningSilence.fromCold)
         trueHD.play(1)
-        let mat = BurstReader(trueHD.carrier)
+        let mat = BurstReader(trueHD.carrier, on: .eightChannel)
         XCTAssertEqual(mat.faults, [])
+        XCTAssertTrue(zip(mat.bursts, mat.bursts.dropFirst()).allSatisfy { $1.start - $0.start == 3840 }, "TrueHD: a MAT frame every 20 ms")
         XCTAssertEqual(mat.bursts.first?.start, 0, "TrueHD: the MAT frames from the first frame")
         XCTAssertTrue(mat.bursts.allSatisfy { $0.dataType == 22 })
         let decoded = try DecodedSound(.trueHD, mat.units)
@@ -427,14 +425,13 @@ final class BurstLineTests: XCTestCase {
         }
     }
 
-    /// TrueHD: one run of access units, Dolby Digital Plus giving way to TrueHD's own silence for its
-    /// opening, the track from its anchor, a pause, and play again from the next major sync; read back,
-    /// the units are silence then the track's in order, and FFmpeg's decoder takes them as one stream.
-    /// Each unit is stamped as a Matroska file stamps it, to the millisecond (one truncated rather than
-    /// rounded, a whole unit early): the anchor places the join, and inside the track every unit follows
-    /// the last, none let go.
+    /// TrueHD: one run of access units on the eight-channel carrier, its own silence for its opening, the
+    /// track from its anchor, a pause, and play again from the next major sync; read back, the units are
+    /// silence then the track's in order, and FFmpeg's decoder takes them as one stream. Each unit is
+    /// stamped as a Matroska file stamps it, to the millisecond (one truncated rather than rounded, a
+    /// whole unit early): the anchor places the join, and inside the track every unit follows the last,
+    /// none let go.
     func testTrueHDIsOneRunOfUnitsFromItsSilenceToItsTrackAndBack() throws {
-        let track = Self.dolbyPlus
         let units = try PassthroughClip.packets(PassthroughClip.url("passthrough-truehd.mka")).flatMap(PassthroughClip.units).map { Data($0) }
         func isMajorSync(_ unit: Data) -> Bool {
             unit.count > 8 && unit[unit.startIndex + 4] == 0xF8 && unit[unit.startIndex + 5] == 0x72
@@ -444,10 +441,6 @@ final class BurstLineTests: XCTestCase {
         let silence = try PassthroughClip.silence("passthrough-truehd.mka", as: .trueHD)
         XCTAssertEqual(silence.layout, .surround51)
 
-        var stream = Stream(track.silence, source: track.source())
-        stream.line.run(from: stream.anchor(film: 0, ahead: stream.line.trackMayStart))
-        stream.play(OpeningSilence.warm + 1)
-        let changed = stream.line.position
         let unit = TrueHDUnitLaying.unitFrames
         let millisecond = Int64(Carrier.rate / 1000)
         let joined = try XCTUnwrap((240..<trueHD.count).first { isMajorSync(trueHD[$0]) })
@@ -458,11 +451,12 @@ final class BurstLineTests: XCTestCase {
             let stamp = k == truncated ? exact / millisecond : (exact + millisecond / 2) / millisecond
             stamped.append((stamp * millisecond, data))
         }
-        stream.line.change(to: silence, source: ClipSource(stamped), opening: OpeningSilence.afterAnotherFormat)
+        var stream = Stream(silence, source: ClipSource(stamped), opening: OpeningSilence.warm)
+        XCTAssertEqual(stream.line.carrier, .eightChannel)
         // Anchored a fifth of a second before the opening ends: what falls inside it is let go, and the
         // track starts at its first major sync after.
         stream.line.run(from: BurstLine.Anchor(film: 0, stream: stream.line.trackMayStart - Carrier.frames(0.2)))
-        stream.play(OpeningSilence.afterAnotherFormat + 0.15)
+        stream.play(OpeningSilence.warm + 0.15)
         stream.line.hold()
         stream.play(0.5)
         let resumed = try XCTUnwrap((trueHD.count * 3 / 4..<trueHD.count).first { !isMajorSync(trueHD[$0]) })
@@ -470,14 +464,13 @@ final class BurstLineTests: XCTestCase {
         stream.play(1)
 
         keep(stream.carrier)
-        let reader = BurstReader(stream.carrier)
+        let reader = BurstReader(stream.carrier, on: .eightChannel)
         XCTAssertEqual(reader.faults, [])
-        let mat = reader.bursts.filter { $0.start >= changed }
-        XCTAssertTrue(mat.allSatisfy { $0.dataType == 22 }, "MAT bursts only after the change")
+        XCTAssertTrue(reader.bursts.allSatisfy { $0.dataType == 22 }, "MAT bursts only")
         let read = reader.units
         let fed = Set(trueHD)
         let firstTrack = try XCTUnwrap(read.firstIndex { fed.contains($0) })
-        XCTAssertGreaterThanOrEqual(firstTrack, Int(OpeningSilence.afterAnotherFormat * 1200) - 1, "the opening, in units")
+        XCTAssertGreaterThanOrEqual(firstTrack, Int(OpeningSilence.warm * 1200) - 1, "the opening, in units")
         // The track's units come out in the order fed, the resume from a major sync on.
         for (k, unit) in read.enumerated() where k > 0 && fed.contains(unit) && !fed.contains(read[k - 1]) {
             XCTAssertTrue(isMajorSync(unit), "unit \(k): the track goes on from silence at one of its major syncs")
@@ -492,11 +485,10 @@ final class BurstLineTests: XCTestCase {
         XCTAssertEqual(decoded.samples, read.count * SilentTrueHD.samplesPerUnit, "every unit decoded")
     }
 
-    /// TrueHD richer than the two-channel carrier holds (units of 1,200 bytes, about 11.5 Mbit/s, against
-    /// 640 bytes of room a unit): every unit of the track laid is laid within half a MAT frame of its
-    /// own place, never drifting later; what does not fit is left out and counted, and the track goes
-    /// on from its major syncs.
-    func testTrueHDRicherThanTheCarrierNeverDriftsOffItsPlaces() throws {
+    /// TrueHD on its standard carrier, eight channels at 192 kHz: a MAT frame every 20 ms with a unit's
+    /// standard room (2,560 bytes), so a track as rich as 11.5 Mbit/s (units of 1,200 bytes) is laid
+    /// whole, every unit within a unit of its own place, none left out.
+    func testTrueHDOnItsStandardCarrierLaysEveryUnitOfARichTrackAtItsPlace() throws {
         let silence = try PassthroughClip.silence("passthrough-truehd.mka", as: .trueHD)
         let unit = TrueHDUnitLaying.unitFrames
         let fed = 1200 * 4
@@ -505,23 +497,23 @@ final class BurstLineTests: XCTestCase {
         let anchor = stream.anchor(film: 0, ahead: stream.line.trackMayStart)
         stream.line.run(from: anchor)
         stream.play(OpeningSilence.warm + 3)
-        let reader = BurstReader(stream.carrier)
+        let reader = BurstReader(stream.carrier, on: .eightChannel)
         XCTAssertEqual(reader.faults, [])
         let firstMAT = try XCTUnwrap(reader.bursts.first { $0.dataType == 22 })
+        let burstFrames = Int64(MATFramer.burstBytes / Carrier.eightChannel.bytesPerFrame)
+        XCTAssertEqual(burstFrames, 3840, "a MAT frame every 20 ms")
         // A MAT frame's payload less its three codes spans one burst's frames.
         let payload = Int64(MATFramer.frameBytes - 48)
-        var laid = 0
+        var laid: [Int] = []
         for (read, place) in zip(reader.units, reader.unitPlaces) {
             guard let index = Self.richIndex(read) else { continue }
-            laid += 1
-            let frame = Int64(firstMAT.start) + Int64(place) / payload * TrueHDUnitLaying.overrunLimit * 2
-                + Int64(place) % payload * TrueHDUnitLaying.overrunLimit * 2 / payload
-            XCTAssertLessThanOrEqual(abs(frame - anchor.place(Int64(index) * unit)), TrueHDUnitLaying.overrunLimit + 2 * unit,
+            laid.append(index)
+            let frame = Int64(firstMAT.start) + Int64(place) / payload * burstFrames + Int64(place) % payload * burstFrames / payload
+            XCTAssertLessThanOrEqual(abs(frame - anchor.place(Int64(index) * unit)), unit,
                                      "unit \(index) laid \(frame - anchor.place(Int64(index) * unit)) frames off its place")
         }
-        XCTAssertGreaterThan(laid, 1200, "the track laid")
-        XCTAssertLessThan(laid, 3 * 1200, "not all of three seconds fit")
-        XCTAssertGreaterThan(stream.overran, 0, "and that is counted")
+        XCTAssertGreaterThan(laid.count, 3 * 1200 - 48, "three seconds of the track, but the frame still gathering")
+        XCTAssertEqual(laid, Array(0..<laid.count), "every unit, in order, none left out")
     }
 
     /// A TrueHD access unit of 1,200 bytes, 40 samples, its timing field counting on; a major sync every

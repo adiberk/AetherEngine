@@ -5,7 +5,7 @@ import AetherLibavcodec
 
 /// The passthrough packer against FFmpeg's `spdif` muxer, byte for byte, on the clips committed in
 /// `PassthroughClips/` (made by `Scripts/make-passthrough-fixtures.sh`, which keeps FFmpeg's output as
-/// its SHA-256 and size), and the rules the player leans on: TrueHD four times tighter on the carrier,
+/// its SHA-256 and size), and the rules the player leans on: TrueHD laid on through a jump in its timing,
 /// Dolby Digital at four times its period, DTS's core-only fallback, E-AC-3's grouping, what may be
 /// sent (the track's verdict), and the clock the line lays whole bursts by.
 final class IEC61937PackerTests: XCTestCase {
@@ -20,8 +20,8 @@ final class IEC61937PackerTests: XCTestCase {
         return (source, String(entry[0]), try XCTUnwrap(Int(entry[1])))
     }
 
-    private static func pack(_ packets: [Data], as format: PassthroughFormat, room: Int = MATFramer.roomOnTheCarrier) -> [Data] {
-        var packer = IEC61937Packer(format: format, trueHDRoom: room)
+    private static func pack(_ packets: [Data], as format: PassthroughFormat) -> [Data] {
+        var packer = IEC61937Packer(format: format)
         return packets.flatMap { packet in packet.withUnsafeBytes { packer.pack($0).bursts } }
     }
 
@@ -68,14 +68,13 @@ final class IEC61937PackerTests: XCTestCase {
         assertIsFFmpegs(bursts.reduce(Data(), +), clip)
     }
 
-    func testTrueHDAtTheStandardRoomIsPackedAsFFmpegPacksIt() throws {
+    func testTrueHDIsPackedAsFFmpegPacksIt() throws {
         let clip = try clip("passthrough-truehd")
-        assertIsFFmpegs(Self.pack(try PassthroughClip.packets(clip.source), as: .trueHD, room: MATFramer.standardRoom).reduce(Data(), +), clip)
+        assertIsFFmpegs(Self.pack(try PassthroughClip.packets(clip.source), as: .trueHD).reduce(Data(), +), clip)
     }
 
     /// Real films' tracks (never committed): every `.mka` in `AETHER_PASSTHROUGH_FILMS`, against
-    /// Homebrew's FFmpeg run on the same file. TrueHD only at the standard room, which FFmpeg knows;
-    /// Dolby Digital by each burst's first quarter, its period being ours alone. The committed clips
+    /// Homebrew's FFmpeg run on the same file. Dolby Digital by each burst's first quarter, its period being ours alone. The committed clips
     /// are what always runs.
     func testFilmsArePackedAsFFmpegPacksThem() throws {
         guard let folder = ProcessInfo.processInfo.environment["AETHER_PASSTHROUGH_FILMS"] else {
@@ -99,7 +98,7 @@ final class IEC61937PackerTests: XCTestCase {
             try run.run()
             run.waitUntilExit()
             XCTAssertEqual(run.terminationStatus, 0, name)
-            let bursts = Self.pack(try PassthroughClip.packets(source), as: format, room: MATFramer.standardRoom)
+            let bursts = Self.pack(try PassthroughClip.packets(source), as: format)
             let ours = format == .dolbyDigital ? bursts.map { $0.prefix(IEC61937Packer.ac3Period / 4) }.reduce(Data(), +) : bursts.reduce(Data(), +)
             XCTAssertEqual(ours, try Data(contentsOf: reference), name)
             try? FileManager.default.removeItem(at: reference)
@@ -108,56 +107,13 @@ final class IEC61937PackerTests: XCTestCase {
         XCTAssertGreaterThan(compared, 0, "no clip of a passed-through format in \(folder)")
     }
 
-    // MARK: - TrueHD on the carrier
-
-    /// A burst's payload with its words put back in the source's byte order.
-    private static func matFrame(_ burst: Data) -> [UInt8] {
-        var frame = [UInt8](repeating: 0, count: MATFramer.frameBytes)
-        for i in stride(from: 0, to: MATFramer.frameBytes, by: 2) {
-            frame[i] = burst[8 + i + 1]
-            frame[i + 1] = burst[8 + i]
-        }
-        return frame
-    }
-
-    func testTrueHDOnTheCarrierHoldsFourTimesTheUnitsInOrderWithTheCodesInPlace() throws {
-        let clip = try clip("passthrough-truehd")
-        let packets = try PassthroughClip.packets(clip.source)
-        let tight = Self.pack(packets, as: .trueHD)
-        // Half a second at 1/1200 s a unit: 600 units, 96 to a frame on the carrier against FFmpeg's 24.
-        XCTAssertTrue((6...7).contains(tight.count), "\(tight.count) frames for half a second")
-        XCTAssertTrue((24...26).contains(clip.size / MATFramer.burstBytes), "FFmpeg's standard frames: four times as many")
-        let start: [UInt8] = [0x07, 0x9E, 0x00, 0x03]
-        let middle: [UInt8] = [0xC3, 0xC1, 0x42, 0x49]
-        let end: [UInt8] = [0xC3, 0xC2, 0xC0, 0xC4]
-        var stream: [UInt8] = []
-        for (k, burst) in tight.enumerated() {
-            XCTAssertEqual(burst.count, MATFramer.burstBytes)
-            XCTAssertEqual(Array(burst.prefix(8)), [0x72, 0xF8, 0x1F, 0x4E, 0x16, 0x00, 0xF0, 0xEF], "burst \(k)'s preamble")
-            let frame = Self.matFrame(burst)
-            XCTAssertEqual(Array(frame[0..<4]), start, "frame \(k)'s start code at 0")
-            XCTAssertEqual(Array(frame[30_708..<30_712]), middle, "frame \(k)'s middle code at 30,708")
-            XCTAssertEqual(Array(frame[61_408..<61_412]), end, "frame \(k)'s end code at 61,408")
-            stream += frame[20..<30_708] + frame[30_720..<61_408]
-        }
-        // Every unit of the source, in order, with nothing but padding between, until the last frame
-        // closed (the units after it are still gathering).
-        var cursor = 0
-        var found = 0
-        for unit in packets.flatMap(PassthroughClip.units) {
-            guard let at = stream[cursor...].firstRange(of: Array(unit))?.lowerBound else { break }
-            XCTAssertTrue(stream[cursor..<at].allSatisfy { $0 == 0 }, "unit \(found): only padding before it")
-            cursor = at + unit.count
-            found += 1
-        }
-        XCTAssertGreaterThan(found, 96 * (tight.count - 1), "the units of every closed frame, in order")
-    }
+    // MARK: - TrueHD
 
     func testAJumpInTrueHDsTimingIsLaidOnWithoutPadding() throws {
         let clip = try clip("passthrough-truehd")
         let units = try PassthroughClip.packets(clip.source).flatMap(PassthroughClip.units)
         // From unit 300 on, the units say they play 3,000 samples later (a damaged stretch skipped):
-        // at the standard room that would be 192,000 bytes of padding, three frames of silence.
+        // that would be 192,000 bytes of padding, three frames of silence.
         let jumped = units.enumerated().map { k, unit -> Data in
             guard k >= 300 else { return unit }
             var unit = unit
@@ -166,8 +122,8 @@ final class IEC61937PackerTests: XCTestCase {
             unit[unit.startIndex + 3] = UInt8(timing & 0xFF)
             return unit
         }
-        let steady = Self.pack(units, as: .trueHD, room: MATFramer.standardRoom).count
-        let after = Self.pack(jumped, as: .trueHD, room: MATFramer.standardRoom).count
+        let steady = Self.pack(units, as: .trueHD).count
+        let after = Self.pack(jumped, as: .trueHD).count
         XCTAssertLessThanOrEqual(abs(after - steady), 1, "no frames of padding for the jump (\(after) against \(steady))")
     }
 

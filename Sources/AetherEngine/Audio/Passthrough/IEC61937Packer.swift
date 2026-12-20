@@ -36,20 +36,16 @@ struct IEC61937Packer {
     static let preambleBytes = 8
 
     let format: PassthroughFormat
-    /// The bytes of room a TrueHD access unit gets (`MATFramer`).
-    let trueHDRoom: Int
 
     // E-AC-3: frames gathered until the burst holds six audio blocks.
     private var eac3Held = Data()
     private var eac3Count = 0
     // DTS-HD: frames still sent core only after one overflowed its burst.
     private var dtsCoreOnlyLeft = 0
-    private var mat: MATFramer
+    private var mat = MATFramer()
 
-    init(format: PassthroughFormat, trueHDRoom: Int = MATFramer.roomOnTheCarrier) {
+    init(format: PassthroughFormat) {
         self.format = format
-        self.trueHDRoom = trueHDRoom
-        mat = MATFramer(room: trueHDRoom)
     }
 
     /// What a packet gave: the bursts it completed (none while one is still gathering), and whether

@@ -22,20 +22,16 @@
 import Foundation
 
 /// TrueHD access units laid into MAT frames (IEC 61937-9), each unit at the place its own timing
-/// field says it plays, for a carrier slower than the standard one.
-///
-/// The standard carrier is eight channels at 192 kHz, where an access unit (1/1200 s) has 2,560
-/// bytes of room. tvOS gives two channels, so the same 61,424-byte frame holds four times the units
-/// (640 bytes of room each) and lasts 80 ms. At the standard room this lays out what FFmpeg's `spdif`
-/// muxer does, byte for byte; unlike it, a unit that overruns its room is caught up by the units
-/// after it rather than forgotten, since at a quarter of the room an overrun is ordinary.
+/// field says it plays, on TrueHD's standard carrier: eight channels at 192 kHz, where an access unit
+/// (1/1200 s) has 2,560 bytes of room and a 61,424-byte frame holds 24 of them, 20 ms. This lays out
+/// what FFmpeg's `spdif` muxer does, byte for byte; unlike it, a unit past its room is caught up by the
+/// units after it rather than forgotten.
 struct MATFramer {
     static let frameBytes = 61_424
     /// The frame and its burst preamble, padded to the burst's period.
     static let burstBytes = 61_440
-    static let standardRoom = 2560
-    /// The room on the two-channel 192 kHz carrier.
-    static let roomOnTheCarrier = standardRoom / 4
+    /// The bytes of room an access unit has.
+    static let room = 2560
 
     private static let start: [UInt8] = [0x07, 0x9E, 0x00, 0x03, 0x84, 0x01, 0x01, 0x01, 0x80, 0x00, 0x56, 0xA5,
                                          0x3B, 0xF4, 0x81, 0x83, 0x49, 0x80, 0x77, 0xE0]
@@ -44,8 +40,6 @@ struct MATFramer {
                                        0x00, 0x00, 0x97, 0x11]
     /// The three codes and the places they stand in every frame.
     private static let codes: [(at: Int, bytes: [UInt8])] = [(0, start), (30_708, middle), (frameBytes - end.count, end)]
-
-    let room: Int
 
     private var frame = [UInt8](repeating: 0, count: frameBytes)
     private var filled = 0
@@ -59,21 +53,8 @@ struct MATFramer {
     /// Bytes of a unit split across two packets.
     private var partial: [UInt8] = []
 
-    init(room: Int) {
-        self.room = room
-    }
-
     /// Whether units are being laid: from the first major sync after a reset.
     var isLaying: Bool { samplesPerUnit != nil }
-
-    /// Bytes laid into the frame being filled: where the next unit goes, inside it.
-    var bytesInFrame: Int { filled }
-
-    /// What the units owe their room is let go: the line has moved its slot to where the frames
-    /// really are (`TrueHDUnitLaying`), so nothing is caught up behind it.
-    mutating func forgetDebt() {
-        debt = 0
-    }
 
     mutating func reset() {
         frame = [UInt8](repeating: 0, count: Self.frameBytes)
@@ -125,7 +106,7 @@ struct MATFramer {
         var padding = 0
         if let previous = previousTiming {
             let samples = nextFollows ? spu : (timing - previous) & 0xFFFF
-            let due = samples * room / spu
+            let due = samples * Self.room / spu
             padding = due - previousSize - debt
             if abs(padding) >= Self.frameBytes / 2 {
                 // A jump in the units' timing (a damaged stretch, a splice), or so far behind that

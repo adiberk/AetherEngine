@@ -35,8 +35,9 @@ public enum AudioPassthroughRefusal: Sendable, Equatable {
 }
 
 /// `LoadOptions.audioPassthrough`: the formats the host has confirmed its receiver decodes. A track
-/// in one of them is sent as IEC 61937 bursts on a two-channel 192 kHz carrier, on the native and the
-/// software path alike, and every other track plays as it would without this. Nothing an app can read
+/// in one of them is sent as IEC 61937 bursts on a 192 kHz carrier of its format's shape (two channels,
+/// eight for TrueHD: `PassthroughFormat.carrier`), on the native and the software path alike, and every
+/// other track plays as it would without this. Nothing an app can read
 /// says whether the receiver decodes the bursts (the session looks the same when it plays static), so
 /// the set is the host's: the person's own answer.
 public struct AudioPassthrough: Sendable, Equatable {
@@ -94,8 +95,10 @@ extension AudioPassthrough {
 }
 
 extension PassthroughFormat {
-    /// The carrier shape this format's bursts ride.
-    var carrier: Carrier { .twoChannel }
+    /// The carrier shape this format's bursts ride: TrueHD its standard one, eight channels, since on two
+    /// it reached no receiver (the owner's soundbar never decoded it in seven layouts, 2026-12-16, and
+    /// upstream's author calls silence there expected); every other format two channels, as heard.
+    var carrier: Carrier { self == .trueHD ? .eightChannel : .twoChannel }
 }
 
 /// How FFmpeg's streams map onto the formats.

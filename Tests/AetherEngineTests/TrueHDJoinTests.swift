@@ -1,11 +1,10 @@
 import XCTest
 @testable import AetherEngine
 
-/// TrueHD's joins on the carrier: a track's units going on after units of its silence (`SilentTrueHD`)
+/// TrueHD's joins on its eight-channel carrier: a track's units going on after units of its silence (`SilentTrueHD`)
 /// are laid as two units in a row (`MATFramer.follows()`), never as padding, and silence, track and
 /// silence again read back out of the MAT frames as the units fed, which a decoder takes as one stream.
 final class TrueHDJoinTests: XCTestCase {
-    private static let room = MATFramer.roomOnTheCarrier
 
     /// The clip's units from its first major sync.
     private func track() throws -> [Data] {
@@ -20,7 +19,7 @@ final class TrueHDJoinTests: XCTestCase {
 
     /// Lays `runs` in turn, `follows()` before each run after the first, and reads the carrier back.
     private static func carrier(_ runs: [[Data]]) -> (reader: BurstReader, laid: Int) {
-        var framer = MATFramer(room: room)
+        var framer = MATFramer()
         var carrier = Data()
         for (k, run) in runs.enumerated() {
             if k > 0 { framer.follows() }
@@ -28,14 +27,14 @@ final class TrueHDJoinTests: XCTestCase {
                 for frame in unit.withUnsafeBytes({ framer.frames(from: $0) }) { carrier += IEC61937Packer.matBurst(frame) }
             }
         }
-        return (BurstReader(carrier), runs.joined().count)
+        return (BurstReader(carrier, on: .eightChannel), runs.joined().count)
     }
 
     func testATrackGoesOnFromItsSilenceAsTwoUnitsInARow() throws {
         var silence = SilentTrueHD(loop: SilentFrames.trueHD51, timing: 0)
         let silent = (0..<300).map { _ in silence.nextUnit() }
         // The track's units say they start ten units after the silence's next: laid by their timing,
-        // that would be 6,400 bytes of padding, about 8 ms of nothing at the join.
+        // that would be 25,600 bytes of padding, about 8 ms of nothing at the join.
         let shift = Self.timing(silent.last!) + SilentTrueHD.samplesPerUnit * 11 - Self.timing(try track()[0])
         let track = try track().map { unit -> Data in
             var unit = unit
@@ -49,7 +48,7 @@ final class TrueHDJoinTests: XCTestCase {
         let units = read.units
         XCTAssertGreaterThan(units.count, 300, "the track's units after the silence's")
         XCTAssertEqual(Array(units.prefix(300 + 50)), Array((silent + track).prefix(300 + 50)), "the units fed, in order")
-        XCTAssertLessThanOrEqual(read.unitPlaces[300] - read.unitPlaces[299], Self.room, "the track's first unit one unit after the last silent one")
+        XCTAssertLessThanOrEqual(read.unitPlaces[300] - read.unitPlaces[299], MATFramer.room, "the track's first unit one unit after the last silent one")
     }
 
     func testSilenceTrackAndSilenceAgainReadBackAsTheUnitsFedAndDecodeAsOneStream() throws {
@@ -62,9 +61,9 @@ final class TrueHDJoinTests: XCTestCase {
 
         XCTAssertEqual(read.faults, [])
         XCTAssertTrue(read.bursts.allSatisfy { $0.dataType == 22 }, "MAT bursts only")
-        XCTAssertTrue(zip(read.bursts, read.bursts.dropFirst()).allSatisfy { $1.start - $0.start == 15_360 }, "each on its period")
+        XCTAssertTrue(zip(read.bursts, read.bursts.dropFirst()).allSatisfy { $1.start - $0.start == 3840 }, "each on its period, 20 ms")
         let units = read.units
-        XCTAssertGreaterThan(units.count, laid - 96, "every unit but those of a frame still gathering")
+        XCTAssertGreaterThanOrEqual(units.count, laid - 24, "every unit but those of the frame still gathering")
         XCTAssertEqual(units, Array((before + track + after).prefix(units.count)), "the units fed, in order")
 
         let decoded = try DecodedSound(.trueHD, units)
