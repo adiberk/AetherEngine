@@ -435,7 +435,7 @@ final class ReceiverStream: @unchecked Sendable {
     }
 }
 
-/// The stream's output on a device: an `AVSampleBufferAudioRenderer` on a synchronizer of its own,
+/// The two-channel shape's output (`Carrier.Output.renderer`): an `AVSampleBufferAudioRenderer` on a synchronizer of its own,
 /// started once at rate 1 and stopped only when the stream closes; its words are never spatialized.
 final class RendererOutput: ReceiverOutput, @unchecked Sendable {
     private let renderer = AVSampleBufferAudioRenderer()
@@ -449,19 +449,7 @@ final class RendererOutput: ReceiverOutput, @unchecked Sendable {
     init() {
         renderer.allowedAudioSpatializationFormats = []
         synchronizer.addRenderer(renderer)
-        outputClock = Self.audioClock()
-    }
-
-    private static func audioClock() -> CMClock {
-        #if os(macOS)
-        return CMClockGetHostTimeClock()
-        #else
-        var made: CMClock?
-        guard CMAudioClockCreate(allocator: kCFAllocatorDefault, clockOut: &made) == noErr, let made else {
-            return CMClockGetHostTimeClock()
-        }
-        return made
-        #endif
+        outputClock = AudioOutputClock.make()
     }
 
     func start() {
@@ -509,5 +497,21 @@ final class RendererOutput: ReceiverOutput, @unchecked Sendable {
         synchronizer.setRate(0, time: synchronizer.currentTime())
         renderer.flush()
         synchronizer.removeRenderer(renderer, at: .invalid)
+    }
+}
+
+/// The device's audio output clock (`CMAudioClock`), which a picture follows so it runs at the rate the
+/// receiver's stream is played at; the host's clock on the Mac, where there is none.
+enum AudioOutputClock {
+    static func make() -> CMClock {
+        #if os(macOS)
+        return CMClockGetHostTimeClock()
+        #else
+        var made: CMClock?
+        guard CMAudioClockCreate(allocator: kCFAllocatorDefault, clockOut: &made) == noErr, let made else {
+            return CMClockGetHostTimeClock()
+        }
+        return made
+        #endif
     }
 }
