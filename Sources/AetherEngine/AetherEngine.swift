@@ -7456,8 +7456,9 @@ public final class AetherEngine: ObservableObject {
     /// stream has ended on a whole burst and the engine has given the carrier back
     /// (`passthroughCarrierIsHeld` false), so whatever the app plays next (another engine's channel, a
     /// preview, a decoded film) never plays into it, and the device's channels may be put back. Within
-    /// `2 × 0.2 s + 1 s` of the call, more only behind a receiver reset still running for an open said
-    /// before it. With passthrough never asked it is `stop()`, returns at once and makes nothing.
+    /// `2 × 0.2 s + 1 s` of the call: a receiver reset running for this player's opening is cut short.
+    /// More only behind another player's open said before it, whose reset runs to its end (up to six
+    /// seconds). With passthrough never asked it is `stop()`, returns at once and makes nothing.
     public func end() async {
         let closing = closePassedThroughFilm()
         stop()

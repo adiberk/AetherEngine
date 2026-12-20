@@ -152,6 +152,9 @@ final class ReceiverLine: @unchecked Sendable {
     /// For each caller, the last open said before its last close: an open of that caller numbered no
     /// higher opens nothing, though its turn comes after the close was said (behind the reset, say).
     private var closedThrough: [Int: Int] = [:]
+    /// The reset running now inside an open's turn: whose open, which, and the task running it, which
+    /// that caller's close said after the open cuts short.
+    private var resetting: (caller: Int, number: Int, task: Task<Void, Never>)?
 
     init(carrier: CarrierHold, reset: (any ReceiverResetting)? = nil,
          makeOutput: @escaping @Sendable () -> any ReceiverOutput = { RendererOutput() },
@@ -230,7 +233,12 @@ final class ReceiverLine: @unchecked Sendable {
     }
 
     func close(caller: Int) -> Task<Void, Never> {
-        lock.withLock { closedThrough[caller] = opensSaid }
+        let cut = lock.withLock { () -> Task<Void, Never>? in
+            closedThrough[caller] = opensSaid
+            guard let running = resetting, running.caller == caller, running.number <= opensSaid else { return nil }
+            return running.task
+        }
+        cut?.cancel()
         return turns.take { [self] in await closing(caller) }
     }
 
@@ -276,7 +284,7 @@ final class ReceiverLine: @unchecked Sendable {
             await endTheStream(for: caller, "another player opens its own stream")
         }
         if carrier.leavesByHDMI {
-            await reset.run()
+            await runReset(for: caller, number: number)
             guard !closed(after: number, caller: caller) else {
                 EngineLog.emit("[Passthrough] closed while the receiver's reset ran: no stream opens", category: .engine)
                 giveBackCarrier("no stream opened behind the reset")
@@ -289,6 +297,20 @@ final class ReceiverLine: @unchecked Sendable {
         }
         openStream(silence, source: source, heard: heard, caller: caller)
         return sent
+    }
+
+    /// The receiver's reset for `caller`'s open numbered `number`, run inside its turn and cut short by
+    /// that caller's close, said before it starts or while it runs.
+    private func runReset(for caller: Int, number: Int) async {
+        let running = Task { [reset] in await reset.run() }
+        let closedAlready = lock.withLock { () -> Bool in
+            let closed = closedThrough[caller].map { $0 >= number } ?? false
+            if !closed { resetting = (caller, number, running) }
+            return closed
+        }
+        if closedAlready { running.cancel() }
+        await running.value
+        lock.withLock { resetting = nil }
     }
 
     private func closing(_ caller: Int) async {

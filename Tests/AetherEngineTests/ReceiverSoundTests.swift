@@ -379,6 +379,145 @@ final class ReceiverSoundTests: XCTestCase {
         await closing.value
     }
 
+    /// The reset's waits as a test holds them: each is written "wait N" in the log and lasts until the
+    /// test lets it end or the task waiting is cancelled; no real time passes.
+    private final class HeldWaits: @unchecked Sendable {
+        private let lock = NSLock()
+        private let log: StepLog
+        private var waiting: [Int: CheckedContinuation<Void, Never>] = [:]
+        private var cancelled: Set<Int> = []
+        private var count = 0
+        init(_ log: StepLog) { self.log = log }
+
+        var inFlight: Int { lock.withLock { waiting.count } }
+
+        func wait(_ seconds: TimeInterval) async {
+            log.add("wait \(seconds)")
+            let id = lock.withLock { () -> Int in
+                count += 1
+                return count
+            }
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (ended: CheckedContinuation<Void, Never>) in
+                    let now = lock.withLock { () -> Bool in
+                        if cancelled.contains(id) { return true }
+                        waiting[id] = ended
+                        return false
+                    }
+                    if now { ended.resume() }
+                }
+            } onCancel: {
+                lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                    cancelled.insert(id)
+                    return waiting.removeValue(forKey: id)
+                }?.resume()
+            }
+        }
+
+        /// Ends every wait in flight.
+        func endAll() {
+            let all = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+                defer { waiting = [:] }
+                return Array(waiting.values)
+            }
+            all.forEach { $0.resume() }
+        }
+    }
+
+    /// The silent Atmos clip, written in the log as it starts and stops.
+    private final class LoggedClip: SilentAtmosPlaying {
+        let log: StepLog
+        init(_ log: StepLog) { self.log = log }
+        func start() { log.add("atmos start") }
+        func stop() { log.add("atmos stop") }
+    }
+
+    /// Polls `done` without holding the main actor, up to five seconds.
+    @MainActor
+    private func soon(_ done: () -> Bool) async -> Bool {
+        for _ in 0 ..< 1000 {
+            if done() { return true }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return done()
+    }
+
+    /// A person backs out of a film during its opening: the close cuts the receiver's reset short, in
+    /// order (its wait wakes, the clip stops, the rate is never asked), no stream opens, the carrier is
+    /// given back, and the player's awaited end returns without the reset's remaining seconds.
+    @MainActor
+    func testAClosedPlayerCutsItsResetShortAndItsEndReturns() async throws {
+        let session = FakeCarrierSession()
+        let log = session.log
+        let carrier = CarrierHold(session: session)
+        let waits = HeldWaits(log)
+        let made = Kept()
+        let line = ReceiverLine(carrier: carrier, reset: ReceiverReset(carrier: carrier, clip: LoggedClip(log), wait: waits.wait),
+                                makeOutput: { made.make(log) }, makeTicks: { made.ticksForNewest() })
+        let film = PassedThroughFilm(sound: ReceiverSound(line: line), soundLeavesByHDMI: { true }, picture: { nil }, order: { _ in })
+        let engine = try AetherEngine()
+        engine.passedThroughFilm = film
+        film.load(PassedThroughTrack(track: Self.dolbyPlus, format: .dolbyDigitalPlus, packets: ClipSource()), asked: asked)
+        let resetting = await soon { waits.inFlight == 1 }
+        XCTAssertTrue(resetting, "the reset's Atmos wait never began")
+
+        final class Ended: @unchecked Sendable { var yes = false }
+        let ended = Ended()
+        let ending = Task { @MainActor in
+            await engine.end()
+            ended.yes = true
+        }
+        let returned = await soon { ended.yes }
+        // Not returned: every wait is let go until it does, so a failure ends instead of hanging.
+        while !ended.yes {
+            waits.endAll()
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await ending.value
+        XCTAssertTrue(returned, "end() waited out the reset")
+        let steps = log.steps
+        XCTAssertEqual(steps.filter { $0 == "atmos stop" }.count, 1, "the clip left playing: \(steps)")
+        XCTAssertFalse(steps.contains("carrier 192000 - false"), "the rate asked after the cut: \(steps)")
+        XCTAssertFalse(steps.contains("wait 2.0"), "the settle waited after the cut: \(steps)")
+        XCTAssertFalse(carrier.isHeld, "the carrier left held")
+        XCTAssertTrue(made.outputs.isEmpty, "a stream opened for a player that had gone")
+    }
+
+    /// Another player's close never cuts a reset: it runs to its end, the rate asked and the settle
+    /// waited, and its own player's stream opens behind it.
+    func testAnotherPlayersCloseLeavesTheResetRunning() async {
+        let session = FakeCarrierSession()
+        let log = session.log
+        let carrier = CarrierHold(session: session)
+        let waits = HeldWaits(log)
+        let made = Kept()
+        let line = ReceiverLine(carrier: carrier, reset: ReceiverReset(carrier: carrier, clip: LoggedClip(log), wait: waits.wait),
+                                makeOutput: { made.make(log) }, makeTicks: { made.ticksForNewest() })
+        let (first, second) = (ReceiverSound(line: line), ReceiverSound(line: line))
+        let asked = asked
+        let opening = Task { await first.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in } }
+        eventually("the Atmos wait") { waits.inFlight == 1 }
+        let otherClose = second.close()
+        waits.endAll()
+        eventually("the settle") { waits.inFlight == 1 }
+        waits.endAll()
+        _ = await opening.value
+        await otherClose.value
+        let steps = log.steps
+        XCTAssertTrue(steps.contains("carrier 192000 - false"), "the reset was cut by another player's close: \(steps)")
+        XCTAssertTrue(steps.contains("wait 2.0"), "\(steps)")
+        XCTAssertEqual(made.outputs.count, 1, "the first player's stream behind its reset")
+        let closing = first.close()
+        if let output = made.outputs.first {
+            eventually("played out") {
+                output.play(to: output.end)
+                made.tick()
+                return output.stopped
+            }
+        }
+        await closing.value
+    }
+
     /// Two opens at once make one stream, round after round.
     func testTwoOpensAtOnceMakeOneStream() async {
         for round in 0 ..< 100 {
