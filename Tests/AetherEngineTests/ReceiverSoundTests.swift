@@ -72,7 +72,7 @@ final class ReceiverSoundTests: XCTestCase {
     private static let dts = PassthroughTrack(codecID: AV_CODEC_ID_DTS, sampleRate: 48_000, profile: 0, channels: 6)
     private static let trueHD96 = PassthroughTrack(codecID: AV_CODEC_ID_TRUEHD, sampleRate: 96_000, profile: 0, channels: 6)
     /// The session's ask that gives the carrier back: the rate, channels and multichannel from before.
-    private static let givenBack = "carrier 48000 6 false"
+    private static let givenBack = "put back true 48000 6"
 
     /// Each output it makes is written "output" in the session's log, and "output stopped" as it stops.
     private func sound() -> ReceiverSound {

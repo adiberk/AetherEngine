@@ -22,6 +22,8 @@ final class FakeCarrierSession: CarrierSession {
     var wrapsInMAT = false
     var asks = 0
     var leavesByHDMI = true
+    /// The writes `putBack` is refused: "multichannel", "rate", "channels".
+    var refusesPuttingBack: Set<String> = []
     /// Every write, in order: "carrier <rate> <channels or -> <active>", "active multichannel <bool>", "channels <n>".
     let log = StepLog()
 
@@ -30,7 +32,8 @@ final class FakeCarrierSession: CarrierSession {
         log.add("carrier \(Int(sampleRate)) \(channels.map(String.init) ?? "-") \(activate)")
         supportsMultichannelContent = multichannel
         preferredSampleRate = sampleRate
-        if let channels { preferredOutputNumberOfChannels = channels }
+        // As the device's: a count of 0 is not asked.
+        if let channels, channels > 0 { preferredOutputNumberOfChannels = channels }
         if wrapsInMAT {
             (self.sampleRate, outputNumberOfChannels, ioBufferDuration) = (48_000, 32, 0.0200)
         } else {
@@ -48,5 +51,17 @@ final class FakeCarrierSession: CarrierSession {
         log.add("channels \(count)")
         preferredOutputNumberOfChannels = count
         if count > 0, !wrapsInMAT { outputNumberOfChannels = min(count, maximumOutputNumberOfChannels) }
+    }
+
+    func putBack(multichannel: Bool, sampleRate: Double, channels: Int) -> [String] {
+        log.add("put back \(multichannel) \(Int(sampleRate)) \(channels)")
+        var refused: [String] = []
+        if refusesPuttingBack.contains("multichannel") { refused.append("multichannel") } else { supportsMultichannelContent = multichannel }
+        if refusesPuttingBack.contains("rate") { refused.append("rate") } else if sampleRate > 0 {
+            preferredSampleRate = sampleRate
+            self.sampleRate = sampleRate
+        }
+        if refusesPuttingBack.contains("channels") { refused.append("channels") } else { preferredOutputNumberOfChannels = channels }
+        return refused
     }
 }

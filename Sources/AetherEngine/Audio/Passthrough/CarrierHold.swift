@@ -20,6 +20,10 @@ protocol CarrierSession: AnyObject {
     func activate(multichannel: Bool) throws
     /// The preferred output channel count, 0 for no preference.
     func preferChannels(_ count: Int) throws
+    /// What the session had, put back write by write, each tried whatever the one before did:
+    /// multichannel content, the rate (a rate of 0, no preference, is left as it stands: nothing clears
+    /// one), the channels (0 is no preference). Each write the session refused, named with its error.
+    func putBack(multichannel: Bool, sampleRate: Double, channels: Int) -> [String]
 }
 
 #if os(iOS) || os(tvOS)
@@ -44,6 +48,18 @@ extension AVAudioSession: CarrierSession {
     func preferChannels(_ count: Int) throws {
         try setPreferredOutputNumberOfChannels(count)
     }
+
+    func putBack(multichannel: Bool, sampleRate: Double, channels: Int) -> [String] {
+        var refused: [String] = []
+        do { try setSupportsMultichannelContent(multichannel) } catch { refused.append("multichannel \(multichannel): \(error)") }
+        if sampleRate > 0 {
+            do { try setPreferredSampleRate(sampleRate) } catch { refused.append("rate \(Int(sampleRate)): \(error)") }
+        }
+        do { try setPreferredOutputNumberOfChannels(channels) } catch {
+            refused.append("channels \(channels == 0 ? "no preference" : String(channels)): \(error)")
+        }
+        return refused
+    }
 }
 #endif
 
@@ -54,7 +70,7 @@ extension AVAudioSession: CarrierSession {
 /// passthrough: the receiver's reset asks its steps here too (`readyForReset()`, `askRate()`).
 ///
 /// One per process, since the session is (`shared`), made only by what passes sound through: with
-/// passthrough off nothing makes it (`made` is nil), and nothing here writes the session. Its users
+/// passthrough off nothing makes it (`isHeldNow` reads false without making it), and nothing here writes the session. Its users
 /// keep the order that matters: a stream playing on the carrier is stopped before the carrier is
 /// given back, since a rate asked away while bursts play is heard as noise and was heard to leave
 /// the output in static for good (2026-12-17).
@@ -140,25 +156,29 @@ final class CarrierHold: @unchecked Sendable {
     }
 
     /// Puts back the rate, channels and multichannel setting from before the first write, if something
-    /// of ours wrote the session. Only once nothing plays on the carrier.
+    /// of ours wrote the session, "no channel preference" included, each write tried whatever another
+    /// did. Only once nothing plays on the carrier.
     func giveBack() {
         lock.lock()
         defer { lock.unlock() }
         guard let session, let before else { return }
         self.before = nil
-        do {
-            try session.ask(multichannel: before.multichannel, sampleRate: before.rate, channels: before.channels, activate: false)
-        } catch {
-            EngineLog.emit("[Passthrough] putting the session back failed: \(error)", category: .engine)
+        for refused in session.putBack(multichannel: before.multichannel, sampleRate: before.rate, channels: before.channels) {
+            EngineLog.emit("[Passthrough] putting the session back: refused \(refused)", category: .engine)
         }
-        EngineLog.emit("[Passthrough] carrier given back", category: .engine)
+        EngineLog.emit("[Passthrough] carrier given back: rate \(Int(before.rate)), "
+                       + "channels \(before.channels == 0 ? "no preference" : String(before.channels)), "
+                       + "multichannel \(before.multichannel); the session reads \(session.outputNumberOfChannels) channels "
+                       + "at \(Int(session.sampleRate))", category: .engine)
     }
 
     // MARK: - The receiver's reset (`ReceiverReset`)
 
-    /// The reset's steps before its silent Atmos: multichannel content off, the session active, and no
-    /// channel preference, two asked first while the session reads another count (as upstream's
-    /// `settleOnTransportChannels`, then `clearChannelPreference`).
+    /// The reset's steps before its silent Atmos: multichannel content off, the session active, then two
+    /// channels asked and the preference cleared (upstream's `settleOnTransportChannels`, then
+    /// `clearChannelPreference`), whatever the session reads: its count reads back late, and a session
+    /// read as two just after the app asked for the output's all (32, heard 2026-12-20, 13:57:21) never
+    /// had two asked, and the bar stayed in static.
     func readyForReset() {
         lock.lock()
         defer { lock.unlock() }
@@ -169,13 +189,7 @@ final class CarrierHold: @unchecked Sendable {
         } catch {
             EngineLog.emit("[Passthrough] receiver reset: the session refused multichannel off or activation: \(error)", category: .engine)
         }
-        clearChannelPreference(session)
         let read = session.outputNumberOfChannels
-        guard read != Carrier.channels else {
-            EngineLog.emit("[Passthrough] receiver reset: the session active, multichannel off, \(read) channels, no preference",
-                           category: .engine)
-            return
-        }
         do {
             try session.preferChannels(Carrier.channels)
         } catch {

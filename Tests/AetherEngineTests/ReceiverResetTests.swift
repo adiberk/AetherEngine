@@ -2,8 +2,8 @@ import XCTest
 @testable import AetherEngine
 
 /// The receiver's reset (`ReceiverReset`) as it was heard to clear a stuck output, step for step:
-/// multichannel off and the session active with no channel preference (two asked first only while the
-/// session reads another count), the silent Atmos for its time, then the carrier's rate, then the
+/// multichannel off and the session active, two channels asked and then none whatever the session
+/// reads, the silent Atmos for its time, then the carrier's rate, then the
 /// settle; every write to the session through the carrier, so a release puts back what was there.
 final class ReceiverResetTests: XCTestCase {
     /// The clip's start and stop, written beside the session's steps.
@@ -27,7 +27,6 @@ final class ReceiverResetTests: XCTestCase {
         await reset(session).run()
         XCTAssertEqual(session.log.steps, [
             "active multichannel false",
-            "channels 0",
             "channels 2",
             "channels 0",
             "atmos start",
@@ -38,14 +37,15 @@ final class ReceiverResetTests: XCTestCase {
         ])
     }
 
-    /// A session that already reads two channels is not asked for two: its preference is only cleared.
-    func testASessionAtTwoChannelsIsNotAskedTwo() async {
+    /// A session that reads two channels is asked for two and then none all the same: the count reads
+    /// back late (two read 110 ms after the app had the output's all, 32, and the bar stayed in static).
+    func testASessionReadingTwoIsStillAskedTwoThenNone() async {
         let session = FakeCarrierSession()
         session.outputNumberOfChannels = 2
         session.preferredOutputNumberOfChannels = 0
         await reset(session).run()
-        XCTAssertEqual(session.log.steps, ["active multichannel false", "atmos start", "wait 4.0", "atmos stop",
-                                           "carrier 192000 - false", "wait 2.0"])
+        XCTAssertEqual(session.log.steps, ["active multichannel false", "channels 2", "channels 0", "atmos start", "wait 4.0",
+                                           "atmos stop", "carrier 192000 - false", "wait 2.0"])
     }
 
     /// What the session had before the reset's first write is what a release puts back.

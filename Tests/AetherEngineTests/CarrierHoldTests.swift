@@ -28,9 +28,21 @@ final class CarrierHoldTests: XCTestCase {
         XCTAssertEqual(session.preferredSampleRate, 48_000, "the rate from before the first hold")
         XCTAssertEqual(session.preferredOutputNumberOfChannels, 6)
         XCTAssertTrue(session.supportsMultichannelContent)
-        let asks = session.asks
+        let steps = session.log.steps.count
         carrier.giveBack()
-        XCTAssertEqual(session.asks, asks, "nothing to give back twice")
+        XCTAssertEqual(session.log.steps.count, steps, "nothing to give back twice")
+    }
+
+    /// A session found with no channel preference is left with none: our two channels never outlive the
+    /// stream (left as a preference of two, the app read it as a stereo ask and asked for the output's all).
+    func testGivingBackLeavesNoChannelPreferenceWhereThereWasNone() {
+        let session = FakeCarrierSession()
+        session.preferredOutputNumberOfChannels = 0
+        let carrier = CarrierHold(session: session)
+        XCTAssertEqual(carrier.hold(), .held)
+        XCTAssertEqual(session.preferredOutputNumberOfChannels, 2)
+        carrier.giveBack()
+        XCTAssertEqual(session.preferredOutputNumberOfChannels, 0, "our two channels left as the session's preference")
     }
 
     /// Refused, nothing is put back by the hold itself: whatever plays on the carrier is stopped by its
