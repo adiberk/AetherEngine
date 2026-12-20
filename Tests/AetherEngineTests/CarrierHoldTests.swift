@@ -98,15 +98,25 @@ final class CarrierHoldTests: XCTestCase {
         XCTAssertFalse(session.supportsMultichannelContent)
     }
 
-    /// A route that offers fewer than eight channels is refused with nothing asked: no channels, no rate.
+    /// A route that offers fewer than eight channels, read from the active session, is refused with
+    /// nothing asked past it: no channels, no rate. Its caller gives back what the activation wrote.
     func testARouteOfferingFewerThanEightIsRefusedWithNothingAsked() {
         let session = FakeCarrierSession()
         session.maximumOutputNumberOfChannels = 6
         let carrier = CarrierHold(session: session)
         XCTAssertEqual(carrier.hold(.eightChannel), .refused(.notEnoughChannels(available: 6)))
-        XCTAssertEqual(session.log.steps, [])
-        XCTAssertFalse(carrier.isHeld)
+        XCTAssertEqual(session.log.steps, ["active multichannel true"])
+        carrier.giveBack()
         XCTAssertEqual(carrier.hold(.twoChannel), .held, "two channels are not barred by it")
+    }
+
+    /// Two channels read no maximum, whatever an idle session says: their ask was heard working as is.
+    func testTwoChannelsAreAskedWhateverTheMaximumReads() {
+        let session = FakeCarrierSession()
+        session.maximumOutputNumberOfChannels = 0
+        let carrier = CarrierHold(session: session)
+        _ = carrier.hold(.twoChannel)
+        XCTAssertEqual(session.log.steps, ["carrier 192000 2 true"])
     }
 
     /// A session that throws on eight is a refusal, asked once: the preference cleared, no rate asked.

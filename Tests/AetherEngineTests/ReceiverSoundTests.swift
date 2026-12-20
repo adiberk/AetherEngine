@@ -244,8 +244,9 @@ final class ReceiverSoundTests: XCTestCase {
         playOut(kept.outputs[0])
         let verdict = await toTrueHD.value
         XCTAssertEqual(verdict, .sends(.trueHD, SilentFrames.silence(for: .trueHD, sampleRate: 48_000, channels: 6)!))
-        XCTAssertEqual(steps(from: "output stopped"), ["output stopped", Self.givenBack, "reset 8", "active multichannel true",
-                                                       "channels 8", "channels 0", "carrier 192000 - true", "output 8"])
+        XCTAssertEqual(steps(from: "output stopped"), ["output stopped", Self.givenBack, "active multichannel true", "reset 8",
+                                                       "active multichannel true", "channels 8", "channels 0", "carrier 192000 - true",
+                                                       "output 8"])
         XCTAssertEqual(kept.outputs.count, 2)
         XCTAssertEqual(kept.outputs[1].shape, .eightChannel)
         sound.hold()
