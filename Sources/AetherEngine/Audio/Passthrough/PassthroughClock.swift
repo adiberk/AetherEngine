@@ -5,7 +5,7 @@ import Foundation
 /// (a damaged stretch the demuxer skipped) moves the line to where the source says it is.
 struct PassthroughClock {
     /// How far the line may drift from the packets before it is moved: well past a burst held back
-    /// (80 ms for TrueHD) and short of anything heard as out of step.
+    /// (a DTS type IV burst lasts up to 43 ms) and short of anything heard as out of step.
     static let tolerance = Int64(Carrier.rate / 4)
 
     private var next: Int64?
