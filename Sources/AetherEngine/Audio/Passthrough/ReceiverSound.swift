@@ -165,7 +165,7 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
     func outputChanged() {
         turns.take { [self] in
             guard let current = lock.withLock({ opened }) else { return }
-            if case .refused(let why) = carrier.holdForStream() { moveToDecoded(current, why) }
+            if case .refused(let why) = carrier.hold() { moveToDecoded(current, why) }
         }
     }
 
@@ -186,7 +186,7 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
             return sent
         }
         if let current = lock.withLock({ opened }) {
-            if case .refused(let why) = carrier.holdForStream() {
+            if case .refused(let why) = carrier.hold() {
                 stopAndGiveBack(current, "the carrier was refused for the next track")
                 return .decodes(why)
             }
@@ -202,7 +202,7 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
                 return sent
             }
         }
-        if case .refused(let why) = carrier.holdForStream() {
+        if case .refused(let why) = carrier.hold() {
             giveBackCarrier("the carrier was refused")
             return .decodes(why)
         }

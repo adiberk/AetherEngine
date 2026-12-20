@@ -9,6 +9,10 @@ final class BurstReaderTests: XCTestCase {
         var packer = IEC61937Packer(format: .dolbyDigitalPlus)
         return SilentFrames.dolbyDigitalPlus51.withUnsafeBytes { packer.pack($0).bursts[0] }
     }()
+    /// A pause burst (IEC 61937-1's data type 3: its length 32 bits, a gap of 0) at a period of four
+    /// carrier frames: nothing in the stream makes one, so the reader's rule against them is held here.
+    private static let pause = Data([0x72, 0xF8, 0x1F, 0x4E, 0x03, 0x00, 0x20, 0x00, 0, 0, 0, 0, 0, 0, 0, 0])
+
     /// The preamble and a third of the payload, ending on a frame.
     private static let cut = burst.prefix(IEC61937Packer.preambleBytes + 1024)
 
@@ -25,7 +29,7 @@ final class BurstReaderTests: XCTestCase {
             ("a burst missing", burst + Data(count: burst.count) + burst, "frames after the last burst's start"),
             ("a payload cut by the next burst's preamble", burst + Self.cut + burst, "cut by a preamble"),
             ("a pause burst after a burst", paused + burst, "a pause burst"),
-            ("a pause burst opening a stream", IEC61937Packer.pauseBurst(periodFrames: 4) + burst + burst, "a pause burst"),
+            ("a pause burst opening a stream", Self.pause + burst + burst, "a pause burst"),
             ("words between bursts that aren't zeros", spoken + burst, "aren't zeros"),
             ("a carrier that doesn't start on a preamble", Data(count: Carrier.bytesPerFrame) + burst, "doesn't start on a preamble"),
             ("a stream closed inside a payload", burst + Self.cut, "cut short at the end"),

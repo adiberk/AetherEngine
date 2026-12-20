@@ -2,7 +2,7 @@ import Foundation
 import CoreMedia
 
 /// The carrier every burst rides on: two-channel 16-bit PCM at 192 kHz, the one shape the output is
-/// held at while passthrough is on (`PassthroughCarrier`). Time on the carrier is counted in its frames
+/// held at while the receiver's stream is open (`CarrierHold`). Time on the carrier is counted in its frames
 /// (one sample of each channel).
 enum Carrier {
     static let rate = 192_000

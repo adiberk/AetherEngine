@@ -926,114 +926,14 @@ public final class AetherEngine: ObservableObject {
     /// nothing was asked. Published with `audioDelivery`.
     @Published public internal(set) var audioPassthroughRefusal: AudioPassthroughRefusal?
 
-    /// The native path's passed-through sound for as long as the player is open (`AetherEngine+PassedThroughFilm`);
-    /// nil until a native load asks for passthrough.
+    /// A passed-through title's sound for as long as the player is open, whichever host plays its picture
+    /// (`AetherEngine+PassedThroughFilm`); nil until a load asks for passthrough.
     var passedThroughFilm: PassedThroughFilm?
-    /// Set by `moveToDecodedSound`: the next native load (the reload at the title's place) asks for no
+    /// Set by `moveToDecodedSound`: the next load (the reload at the title's place) asks for no
     /// passthrough, and why.
     var decodesNextLoad: AudioPassthroughRefusal?
-    /// Why the native title playing was moved to decoded sound, for `audioPassthroughRefusal`; nil when
-    /// it was not.
+    /// Why the title playing was moved to decoded sound, for `audioPassthroughRefusal`; nil when it was not.
     var refusalStandingDown: AudioPassthroughRefusal?
-
-    /// A paused passed-through title's lead-in, waiting out `leadInAfterPauseDelay`.
-    private var leadInAfterPause: Task<Void, Never>?
-    /// A play waiting for a paused title's lead-in to leave the output (`play()`).
-    private var playAfterLeadIn: Task<Void, Never>?
-    /// How long after a passed-through title pauses its lead-in starts: past the moment the host's own
-    /// pause silences the output, so the two never sum. A play before then cancels it.
-    nonisolated static let leadInAfterPauseDelay: Duration = .milliseconds(150)
-
-    /// How long a passed-through load waits for its item past the lead-in's minimum before it starts
-    /// anyway: the item was ready 2.1 to 2.8 s after its load's lead-in began on the owner's Apple TV
-    /// (2026-12-17); past this the engine's own readiness gate, which plays to get ready, takes over.
-    nonisolated static let leadInReadinessLimit: TimeInterval = 4
-
-    /// Whether a passed-through start still waits: for its load's lead-in to play its minimum, and for
-    /// its item (a track can't start before it), the item for no longer than `limit` from when the start
-    /// came. No lead-in, no wait.
-    nonisolated static func leadInHoldsStart(minimumRemaining: TimeInterval?, isReady: Bool, waited: TimeInterval, limit: TimeInterval) -> Bool {
-        guard let minimumRemaining else { return false }
-        return minimumRemaining > 0 || (!isReady && waited < limit)
-    }
-
-    /// The software path's one start of a passed-through track after its load's lead-in (a load, a
-    /// rebuild, another sound track): held until the lead-in has played its minimum and the item can play, then handed
-    /// over the way `passthroughHandOver` says (by default a load's plays on, and the track's sound stops
-    /// it as it begins), and the caller starts the host. Nothing waits
-    /// where no load's lead-in plays. Throws when the load was superseded while it waited.
-    func startAfterLeadIn(gen: UInt64, isReady: @MainActor () -> Bool) async throws {
-        guard let carrier = PassthroughCarrier.made, carrier.minimumRemaining(.load) != nil else { return }
-        let asked = ContinuousClock.now
-        func waited() -> TimeInterval {
-            let elapsed = ContinuousClock.now - asked
-            return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-        }
-        while Self.leadInHoldsStart(minimumRemaining: carrier.minimumRemaining(.load), isReady: isReady(),
-                                    waited: waited(), limit: Self.leadInReadinessLimit) {
-            try await Task.sleep(for: .milliseconds(20))
-            try checkLoadCurrent(gen)
-        }
-        EngineLog.emit("[Passthrough] the start held \(Int(waited() * 1000)) ms for the lead-in's minimum and the item"
-                       + (isReady() ? "" : " (the item not ready: started anyway)"), category: .engine)
-        await carrier.handOver(to: "the track's start", endingOnly: .load)
-        try checkLoadCurrent(gen)
-    }
-    /// Holds the audio session at the passthrough carrier (two channels, 192 kHz, multichannel content
-    /// off) for the host's whole use of `LoadOptions.audioPassthrough`: from before anything plays,
-    /// since the output keeps the first rate it plays at, until `releasePassthroughCarrier()`. The
-    /// engine never gives it back by itself, between titles, seeks, track changes or engine restarts,
-    /// and while it is held every track that isn't passed through plays as stereo at 192 kHz. Asking
-    /// again while held changes nothing the output plays at, so a host asks whenever the session may
-    /// have been disturbed (the app back in front, an interruption over, the route back on HDMI).
-    /// Safe from any thread (the carrier takes its own lock).
-    /// - Returns: nil when held, else why the output refused it (and nothing is left changed).
-    nonisolated public static func holdPassthroughCarrier() -> AudioPassthroughRefusal? {
-        if case .refused(let reason) = PassthroughCarrier.shared.hold() { return reason }
-        return nil
-    }
-
-    /// Gives the passthrough carrier back (the rate, channels and multichannel setting from before the
-    /// first hold): only when the host stops using passthrough.
-    nonisolated public static func releasePassthroughCarrier() {
-        if let leadIn = PassthroughCarrier.made {
-            leadIn.release()
-        } else {
-            CarrierHold.made?.giveBack()
-        }
-    }
-
-    /// Whether the passthrough carrier is held.
-    nonisolated public static var passthroughCarrierIsHeld: Bool { CarrierHold.isHeldNow }
-
-    /// Which lead-in the held carrier plays around a passed-through title (`PassthroughQuiet`: pause
-    /// bursts or encoded silence), nil for none; each is made for the track's format (a pause burst at its
-    /// period, a silent frame of its own kind). It starts when a load commits a track to passthrough and
-    /// the load's start waits for it (`passthroughLeadInMinimum`) and for the item, and plays again while
-    /// such a title is paused; it ends as the track starts, the way `passthroughHandOver` says. It never
-    /// plays while anything of the engine renders sound, off HDMI or in the background, nor around a
-    /// track that isn't passed through, and ends at a stop, at the next load and when the carrier is given
-    /// back. So a receiver that has to find the bursts in the words is already decoding when the track
-    /// arrives. Set by the host, once (default nil).
-    nonisolated public static var passthroughLeadIn: PassthroughQuiet? {
-        get { PassthroughCarrier.choices.bursts }
-        set { PassthroughCarrier.choices.bursts = newValue }
-    }
-
-    /// How the lead-in ends as its track starts (default `.byCause`: a load's plays on and stops at once as
-    /// the track's sound begins, a pause's is played out first). Set by the host.
-    nonisolated public static var passthroughHandOver: PassthroughHandOver {
-        get { PassthroughCarrier.choices.handOver }
-        set { PassthroughCarrier.choices.handOver = newValue }
-    }
-
-    /// How long a load's lead-in plays at least before its passed-through track starts, in seconds from
-    /// when it began (default 1.5): the load's start waits out what is left, and a load that took longer
-    /// waits no more. Set by the host.
-    nonisolated public static var passthroughLeadInMinimum: TimeInterval {
-        get { PassthroughCarrier.choices.minimum }
-        set { PassthroughCarrier.choices.minimum = max(0, newValue) }
-    }
 
     /// The classification the pipeline serving this session made about itself, or nil while none is
     /// live. Read through the backend rather than by probing all four hosts, so a host left behind by
@@ -4668,10 +4568,7 @@ public final class AetherEngine: ObservableObject {
             abandonStartupContinuation()
             throw CancellationError()
         }
-        // The last title's lead-in ends here; this load starts its own if it passes a track through.
-        leadInAfterPause?.cancel()
-        playAfterLeadIn?.cancel()
-        PassthroughCarrier.made?.endLeadIn("a new load")
+        // A passed-through stream holds in silence through the load, and goes on into its track.
         passedThroughFilmNextTitle()
         let attempt = LoadAttempt()
         defer { if let gen = attempt.generation { waitingLoadGenerations.remove(gen) } }
@@ -6332,7 +6229,6 @@ public final class AetherEngine: ObservableObject {
                 try checkLoadCurrent(gen)
                 // #124: a paused mount skips autostart; loadSoftware's host.$isReady settles .paused.
                 if Self.loadPerformsAutostart(options) {
-                    try await startAfterLeadIn(gen: gen) { self.softwareHost?.isReady ?? true }
                     softwareHost?.play()
                     state = .playing
                 } else {
@@ -6513,39 +6409,6 @@ public final class AetherEngine: ObservableObject {
     }
 
     public func play() {
-        // A paused title's lead-in is handed over as the host plays on (a load's at its start,
-        // `startAfterLeadIn`); a pause before then keeps it paused.
-        leadInAfterPause?.cancel()
-        playAfterLeadIn?.cancel()
-        // A load's still playing once the load is done (a paused mount, a rebuild that came back paused)
-        // is this play's to end too, after its minimum; during a load, its start's.
-        // Nothing of the lead-in plays where passthrough was never used, nor on the native path, whose
-        // passed-through sound is the receiver's stream (`PassedThroughFilm`, through the host's play).
-        guard let carrier = PassthroughCarrier.made, playbackBackend == .software else {
-            playOn()
-            return
-        }
-        // The receiver heard something else, or nothing, since the track last played (Siri, another app,
-        // the sound off HDMI and back): a lead-in again before it plays on, its minimum as at a load.
-        if state != .loading, audioDelivery == .passthrough, carrier.takeOwedLeadIn() {
-            carrier.startLeadIn(.load)
-        }
-        let loads = state == .loading ? nil : carrier.minimumRemaining(.load)
-        if carrier.minimumRemaining(.paused) != nil || loads != nil {
-            let pauses = userPauseCount
-            playAfterLeadIn = Task { @MainActor [weak self] in
-                if let loads, loads > 0 { try? await Task.sleep(for: .seconds(loads)) }
-                guard !Task.isCancelled else { return }
-                await carrier.handOver(to: "play", endingOnly: loads == nil ? .paused : nil)
-                guard let self, !Task.isCancelled, self.userPauseCount == pauses else { return }
-                self.playOn()
-            }
-            return
-        }
-        playOn()
-    }
-
-    private func playOn() {
         recordTransportDuringRebuild(playing: true)
         if deferPlayForInterruption() { return }
         // AetherEngine#164: a VOD parked at its final frame (scrubbed to the end, or paused there)
@@ -6557,7 +6420,7 @@ public final class AetherEngine: ObservableObject {
         ) {
             Task { @MainActor in
                 await self.seek(to: 0)
-                self.playOn()
+                self.play()
             }
             return
         }
@@ -6577,7 +6440,6 @@ public final class AetherEngine: ObservableObject {
     }
 
     public func pause() {
-        playAfterLeadIn?.cancel()
         recordTransportDuringRebuild(playing: false)
         resumeAfterInterruption = false
         playDeferredByInterruption = false
@@ -6586,17 +6448,6 @@ public final class AetherEngine: ObservableObject {
         isBuffering = false
         if state == .playing {
             state = .paused
-        }
-        // A passed-through title paused on the software path: the receiver hears the lead-in until it
-        // plays on. The native path's stream holds in silence by itself (`PassedThroughFilm`).
-        if audioDelivery == .passthrough, playbackBackend == .software {
-            leadInAfterPause?.cancel()
-            leadInAfterPause = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: Self.leadInAfterPauseDelay)
-                guard let self, !Task.isCancelled, self.state == .paused, self.audioDelivery == .passthrough,
-                      !self.isBackgrounded else { return }
-                PassthroughCarrier.shared.startLeadIn(.paused)
-            }
         }
         #if os(iOS)
         // Paused while backgrounded with no PiP: the app will idle-suspend, so release the video pipeline
@@ -7596,9 +7447,6 @@ public final class AetherEngine: ObservableObject {
     }
 
     public func stop(resetDisplayCriteria: Bool = true, finalTeardown: Bool? = nil) {
-        leadInAfterPause?.cancel()
-        playAfterLeadIn?.cancel()
-        PassthroughCarrier.made?.endLeadIn("the title stopped")
         if finalTeardown ?? resetDisplayCriteria { closePassedThroughFilm() } else { passedThroughFilmNextTitle() }
         cancelPendingAudioSelection()
         releaseHeldPicture(reason: "stop")
@@ -9064,10 +8912,7 @@ public final class AetherEngine: ObservableObject {
             forName: UIApplication.didEnterBackgroundNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
-            // Off the screen the output may be another app's: a lead-in stops at once, and the title
-            // leads in again when it next plays.
-            PassthroughCarrier.made?.setAside("the app left the screen")
-            // The native path's stream ends: off the screen the output may be another app's.
+            // A passed-through title's stream ends: off the screen the output may be another app's.
             MainActor.assumeIsolated { self?.passedThroughFilm?.outputLeft() }
             Task { @MainActor in
                 guard let self = self else { return }

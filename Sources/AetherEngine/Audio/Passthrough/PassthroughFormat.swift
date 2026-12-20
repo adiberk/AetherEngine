@@ -6,7 +6,7 @@ import Foundation
 /// played as plain two-channel 16-bit PCM at 192 kHz; a receiver that recognises the bursts decodes
 /// them itself. 192 kHz is the one carrier for every format here: the output keeps the first rate it
 /// was given for as long as it runs (a change of rate leaves the bursts as static on the receivers
-/// measured), so the host holds it from before the first sound (`AetherEngine.holdPassthroughCarrier()`).
+/// measured), so it is held from before the first sound until the stream closes (`CarrierHold`).
 /// The raw values are the formats' names for a host to map its own by.
 public enum PassthroughFormat: String, Sendable, Hashable, CaseIterable, Codable {
     /// Dolby Digital (AC-3): the standard burst, at four times its period so it fills the carrier's

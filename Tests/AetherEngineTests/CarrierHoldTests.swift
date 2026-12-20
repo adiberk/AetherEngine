@@ -53,7 +53,7 @@ final class CarrierHoldTests: XCTestCase {
         let session = FakeCarrierSession()
         session.leavesByHDMI = false
         let carrier = CarrierHold(session: session)
-        XCTAssertEqual(carrier.holdForStream(), .refused(.notHDMI))
+        XCTAssertEqual(carrier.hold(), .refused(.notHDMI))
         XCTAssertEqual(session.asks, 0)
         XCTAssertFalse(carrier.isHeld)
     }

@@ -18,7 +18,8 @@ import AetherLibavcodec
 /// `.off` keeps the PCM decode on every codec.
 enum SoftwareAtmosRoute: Equatable, Sendable {
     case pcm
-    /// The bitstream as IEC 61937 bursts for the receiver (`SoftwarePassthroughProducer`).
+    /// The track's packets go to the receiver's stream as they are (`TrackPacketQueue`); the renderer
+    /// carries nothing.
     case passthrough(PassthroughFormat)
     case compressedEAC3JOC
     /// E-AC-3 JOC decoded by the system's Atmos decoder into the speaker bed, delivered as PCM

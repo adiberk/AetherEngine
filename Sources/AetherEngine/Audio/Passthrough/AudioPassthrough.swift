@@ -39,27 +39,6 @@ public struct AudioPassthrough: Sendable, Equatable {
     public init(formats: Set<PassthroughFormat>) {
         self.formats = formats
     }
-
-    /// What becomes of a track under this choice.
-    enum Choice: Equatable {
-        /// Out as bursts of this format.
-        case sends(PassthroughFormat)
-        /// Decoded as usual, and why, for a format passthrough knows.
-        case decodes(AudioPassthroughRefusal)
-        /// A codec passthrough never sends: decoded with nothing to say.
-        case notAFormat
-    }
-
-    func choice(codecID: AVCodecID, sampleRate: Int32, profile: Int32) -> Choice {
-        guard let format = PassthroughFormat.of(codecID: codecID) else { return .notAFormat }
-        guard formats.contains(format) else { return .decodes(.notConfirmed(format)) }
-        guard format.packs(sampleRate: sampleRate, profile: profile) else { return .decodes(.notThisStream(format)) }
-        return .sends(format)
-    }
-
-    func choice(for par: AVCodecParameters) -> Choice {
-        choice(codecID: par.codec_id, sampleRate: par.sample_rate, profile: par.profile)
-    }
 }
 
 /// What judging a track for the receiver's stream reads: its codec parameters.
@@ -94,15 +73,12 @@ extension AudioPassthrough {
     /// What a track itself decides on the receiver's stream, touching nothing: a format the host
     /// confirmed, that packs on the carrier and has silence of its own. `.sends` here is "sent, if the
     /// carrier is held": `ReceiverSound` asks this first, then (from cold) the reset, then the carrier
-    /// (`CarrierHold.holdForStream()`), so a track that decodes anyway never runs the reset nor writes
+    /// (`CarrierHold.hold()`), so a track that decodes anyway never runs the reset nor writes
     /// the session.
     func trackVerdict(for track: PassthroughTrack) -> StreamVerdict {
-        let format: PassthroughFormat
-        switch choice(codecID: track.codecID, sampleRate: track.sampleRate, profile: track.profile) {
-        case .notAFormat: return .notAFormat
-        case .decodes(let why): return .decodes(why)
-        case .sends(let sent): format = sent
-        }
+        guard let format = PassthroughFormat.of(codecID: track.codecID) else { return .notAFormat }
+        guard formats.contains(format) else { return .decodes(.notConfirmed(format)) }
+        guard format.packs(sampleRate: track.sampleRate, profile: track.profile) else { return .decodes(.notThisStream(format)) }
         guard let silence = SilentFrames.silence(for: format, sampleRate: Int(track.sampleRate), channels: Int(track.channels)) else {
             return .decodes(.notThisStream(format))
         }

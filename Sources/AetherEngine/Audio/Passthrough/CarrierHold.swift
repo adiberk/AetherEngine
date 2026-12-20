@@ -114,10 +114,16 @@ final class CarrierHold: @unchecked Sendable {
     /// without the lock: a route read takes its own time.
     var leavesByHDMI: Bool { session?.leavesByHDMI ?? false }
 
-    /// Asks the session for the carrier and says whether the output took it. Held already, it asks for
-    /// the same values again, which changes nothing the output plays at. Refused, nothing is put back
-    /// here: the caller stops whatever plays on the carrier first, then gives it back (`giveBack()`).
+    /// Asks the session for the carrier, only while the sound leaves by HDMI, and says whether the output
+    /// took it. Held already, it asks for the same values again, which changes nothing the output plays
+    /// at. Refused, nothing is put back here: the caller stops whatever plays on the carrier first, then
+    /// gives it back (`giveBack()`). The HDMI port's channel count decides nothing (heard 2026-12-19: six
+    /// with bursts decoding after the reset, two with the output stuck by the rate).
     func hold() -> Verdict {
+        if session != nil, !leavesByHDMI {
+            EngineLog.emit("[Passthrough] carrier not asked: the sound doesn't leave by HDMI", category: .engine)
+            return .refused(.notHDMI)
+        }
         lock.lock()
         defer { lock.unlock() }
         guard let session else { return .refused(.noAudioSession) }
@@ -134,17 +140,6 @@ final class CarrierHold: @unchecked Sendable {
                        + "channels=\(session.outputNumberOfChannels) of \(session.maximumOutputNumberOfChannels) "
                        + "io=\(String(format: "%.4f", session.ioBufferDuration)) -> \(verdict)", category: .engine)
         return verdict
-    }
-
-    /// The carrier for the receiver's stream: `hold()`, asked only while the sound leaves by HDMI. The
-    /// HDMI port's channel count decides nothing (heard 2026-12-19: six with bursts decoding after the
-    /// reset, two with the output stuck by the rate).
-    func holdForStream() -> Verdict {
-        if session != nil, !leavesByHDMI {
-            EngineLog.emit("[Passthrough] carrier not asked: the sound doesn't leave by HDMI", category: .engine)
-            return .refused(.notHDMI)
-        }
-        return hold()
     }
 
     /// Puts back the rate, channels and multichannel setting from before the first write, if something

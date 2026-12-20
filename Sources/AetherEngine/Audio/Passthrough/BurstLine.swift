@@ -15,7 +15,7 @@ import Foundation
 /// track or silence; bytes come out, one piece at a time, each starting where the last ended. Time is
 /// the stream's own, carrier frames since it opened; the track's is the film's, carrier frames on the
 /// film's clock. No clock, no output, no rate: the carrier's rate is held elsewhere
-/// (`PassthroughCarrier`), since a rate asked away and back left a receiver in static for good.
+/// (`CarrierHold`), since a rate asked away and back left a receiver in static for good.
 struct BurstLine {
     /// The host's "I run": the film is at `film` when the stream is at `stream`. The track goes on from
     /// there, each burst at the stream time that matches its own.
