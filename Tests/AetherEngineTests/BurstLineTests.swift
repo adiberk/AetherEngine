@@ -94,7 +94,7 @@ final class BurstLineTests: XCTestCase {
             let end = line.position + Carrier.frames(seconds)
             while line.position < end {
                 let piece = line.next()
-                XCTAssertEqual(piece.start, Int64(carrier.count / Carrier.bytesPerFrame), "a piece starts where the last ended")
+                XCTAssertEqual(piece.start, Int64(carrier.count / Carrier.twoChannel.bytesPerFrame), "a piece starts where the last ended")
                 XCTAssertGreaterThan(piece.bytes.count, 0)
                 carrier += piece.bytes
                 ends.append(carrier.count)

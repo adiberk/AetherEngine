@@ -15,17 +15,19 @@ struct WholeBurstLaying: BurstLaying {
     private var clock = PassthroughClock()
     /// The track's bursts read and not yet laid, each at its place on the film's clock: one or two.
     private var read: [(film: Int64, burst: Data)] = []
+    private let carrier: Carrier
 
     init(_ silence: SilentFrames.Silence) {
+        carrier = silence.format.carrier
         var silencePacker = IEC61937Packer(format: silence.format)
         let burst = silence.frame.withUnsafeBytes { silencePacker.pack($0).bursts.first! }
         self.silence = burst
         let filled = IEC61937Packer.filledBytes(burst)
-        silenceCore = Int64((filled + Carrier.bytesPerFrame - 1) / Carrier.bytesPerFrame)
+        silenceCore = carrier.frames(bytes: filled + carrier.bytesPerFrame - 1)
         packer = IEC61937Packer(format: silence.format)
     }
 
-    private var silenceFrames: Int64 { Int64(silence.count / Carrier.bytesPerFrame) }
+    private var silenceFrames: Int64 { carrier.frames(bytes: silence.count) }
 
     mutating func next(at position: Int64, anchor: BurstLine.Anchor?, muted: Bool, trackMayStart: Int64,
                        reader: inout TrackReader) -> Laid {
@@ -55,7 +57,7 @@ struct WholeBurstLaying: BurstLaying {
             return Laid(bytes: head.burst)
         }
         if room >= silenceFrames { return Laid(bytes: silence) }
-        let bytes = Int(room) * Carrier.bytesPerFrame
+        let bytes = Int(room) * carrier.bytesPerFrame
         return Laid(bytes: room >= silenceCore ? silence.prefix(bytes) : Data(count: bytes))
     }
 
@@ -64,7 +66,7 @@ struct WholeBurstLaying: BurstLaying {
         guard packed.took else { return }
         clock.fed(at: packet.film)
         for burst in packed.bursts {
-            guard let placed = clock.place(frames: burst.count / Carrier.bytesPerFrame) else { continue }
+            guard let placed = clock.place(frames: Int(carrier.frames(bytes: burst.count))) else { continue }
             read.append((placed.start, burst))
         }
     }

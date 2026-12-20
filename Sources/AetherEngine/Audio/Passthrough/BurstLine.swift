@@ -29,12 +29,16 @@ struct BurstLine {
     struct Piece: Sendable {
         let start: Int64
         let bytes: Data
+        /// The carrier frames `bytes` last on the line's carrier.
+        let frames: Int64
         var dry = false
         /// The track had more than the carrier holds, and some of it was left out to stay on time.
         var overran = false
-
-        var frames: Int64 { Int64(bytes.count / Carrier.bytesPerFrame) }
     }
+
+    /// The carrier the line's words are laid for: its format's (`PassthroughFormat.carrier`), the same
+    /// for every track it goes on into.
+    let carrier: Carrier
 
     /// Where the next piece starts.
     private(set) var position: Int64 = 0
@@ -48,6 +52,7 @@ struct BurstLine {
     /// A stream of `source`'s track that opens with `silence` for at least `opening` seconds
     /// (`OpeningSilence`).
     init(silence: SilentFrames.Silence, source: any TrackSource, opening: TimeInterval) {
+        carrier = silence.format.carrier
         trackMayStart = Carrier.frames(opening)
         laying = Self.laying(silence, at: 0)
         reader = TrackReader(source)
@@ -83,6 +88,7 @@ struct BurstLine {
     /// Another track, whose silence differs (another format or layout): its silence from the next
     /// piece, held, its track read from `source` and playing no sooner than `opening` seconds from there.
     mutating func change(to silence: SilentFrames.Silence, source: any TrackSource, opening: TimeInterval) {
+        precondition(silence.format.carrier == carrier, "a line never changes its carrier: a stream of another shape opens from rest")
         laying = Self.laying(silence, at: position)
         anchor = nil
         reader.read(from: source)
@@ -93,7 +99,8 @@ struct BurstLine {
     /// on its place, or the zeros of less than that.
     mutating func next() -> Piece {
         let laid = laying.next(at: position, anchor: anchor, muted: muted, trackMayStart: trackMayStart, reader: &reader)
-        let piece = Piece(start: position, bytes: laid.bytes, dry: laid.dry, overran: laid.overran)
+        let piece = Piece(start: position, bytes: laid.bytes, frames: carrier.frames(bytes: laid.bytes.count), dry: laid.dry,
+                          overran: laid.overran)
         position += piece.frames
         return piece
     }

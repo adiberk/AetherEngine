@@ -1,14 +1,27 @@
 import Foundation
 import CoreMedia
 
-/// The carrier every burst rides on: two-channel 16-bit PCM at 192 kHz, the one shape the output is
-/// held at while the receiver's stream is open (`CarrierHold`). Time on the carrier is counted in its frames
-/// (one sample of each channel).
-enum Carrier {
+/// A shape of the carrier the bursts ride on: 16-bit PCM of `channels` channels at 192 kHz, the shape
+/// the output is held at while the receiver's stream is open (`CarrierHold`). Each format rides one
+/// shape (`PassthroughFormat.carrier`); a stream keeps its shape for its whole life.
+///
+/// Every shape runs at the one rate (`rate`): a change of rate under a receiver locked on to bursts was
+/// heard to leave it in static for good (HomeTV's `docs/notes/sound-passthrough-2026-12.md`, "The
+/// recipe"), so time on any carrier is counted in the same frames (one sample of each channel), and
+/// only the bytes a frame holds differ.
+struct Carrier: Equatable, Sendable {
     static let rate = 192_000
-    static let channels = 2
     static let bits = 16
-    static let bytesPerFrame = channels * bits / 8
+
+    /// Two channels: every format the renderer carries bit for bit.
+    static let twoChannel = Carrier(channels: 2)
+
+    let channels: Int
+
+    var bytesPerFrame: Int { channels * Self.bits / 8 }
+
+    /// The frames `bytes` of this carrier's words last.
+    func frames(bytes: Int) -> Int64 { Int64(bytes / bytesPerFrame) }
 
     /// The carrier frames `seconds` last, to the nearest.
     static func frames(_ seconds: TimeInterval) -> Int64 {

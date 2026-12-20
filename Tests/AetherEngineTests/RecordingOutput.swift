@@ -70,7 +70,7 @@ final class RecordingOutput: ReceiverOutput, @unchecked Sendable {
         lock.withLock {
             handed = handed.compactMap { piece in
                 guard piece.frame < frame else { return nil }
-                let keep = Int(frame - piece.frame) * Carrier.bytesPerFrame
+                let keep = Int(frame - piece.frame) * Carrier.twoChannel.bytesPerFrame
                 return keep >= piece.words.count ? piece : (piece.frame, piece.words.prefix(keep))
             }
         }
@@ -93,9 +93,9 @@ final class RecordingOutput: ReceiverOutput, @unchecked Sendable {
     var end: Int64 { pieces.map { $0.frame + Self.frames($0.words) }.max() ?? 0 }
     /// What the output plays from frame 0: each piece at its own frame, zeros where nothing was handed.
     var carrier: Data {
-        var laid = Data(count: Int(end) * Carrier.bytesPerFrame)
+        var laid = Data(count: Int(end) * Carrier.twoChannel.bytesPerFrame)
         for piece in pieces {
-            let at = Int(piece.frame) * Carrier.bytesPerFrame
+            let at = Int(piece.frame) * Carrier.twoChannel.bytesPerFrame
             laid.replaceSubrange(at..<(at + piece.words.count), with: piece.words)
         }
         return laid
@@ -109,5 +109,5 @@ final class RecordingOutput: ReceiverOutput, @unchecked Sendable {
         }
     }
 
-    private static func frames(_ words: Data) -> Int64 { Int64(words.count / Carrier.bytesPerFrame) }
+    private static func frames(_ words: Data) -> Int64 { Int64(words.count / Carrier.twoChannel.bytesPerFrame) }
 }

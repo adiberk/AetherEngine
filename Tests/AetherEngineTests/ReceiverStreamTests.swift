@@ -76,7 +76,7 @@ final class ReceiverStreamTests: XCTestCase {
         }
         let pieces = recorder.pieces
         for (last, next) in zip(pieces, pieces.dropFirst()) {
-            XCTAssertEqual(next.frame, last.frame + Int64(last.words.count / Carrier.bytesPerFrame), "end to end")
+            XCTAssertEqual(next.frame, last.frame + Int64(last.words.count / Carrier.twoChannel.bytesPerFrame), "end to end")
         }
         XCTAssertEqual(Self.holes(recorder), [])
         XCTAssertEqual(stream.counted.thin, 0)

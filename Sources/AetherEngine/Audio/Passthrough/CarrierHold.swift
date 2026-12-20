@@ -104,7 +104,7 @@ final class CarrierHold: @unchecked Sendable {
     /// Connection on, every sound goes out wrapped in Dolby MAT: the session stays at 48 kHz whatever
     /// is asked, reports 32 channels and an IO buffer of one MAT frame (960 frames, 20 ms).
     static func verdict(grantedRate: Double, outputChannels: Int, ioBufferDuration: Double) -> Verdict {
-        if abs(grantedRate - Double(Carrier.rate)) < 1, outputChannels <= Carrier.channels { return .held }
+        if abs(grantedRate - Double(Carrier.rate)) < 1, outputChannels <= Carrier.twoChannel.channels { return .held }
         if outputChannels >= 32 || abs(ioBufferDuration - 0.020) < 0.0005 {
             return .refused(.outputWrapsInDolbyMAT)
         }
@@ -143,7 +143,7 @@ final class CarrierHold: @unchecked Sendable {
         let wasHeld = before != nil
         noteBefore(session)
         do {
-            try session.ask(multichannel: false, sampleRate: Double(Carrier.rate), channels: Carrier.channels, activate: true)
+            try session.ask(multichannel: false, sampleRate: Double(Carrier.rate), channels: Carrier.twoChannel.channels, activate: true)
         } catch {
             EngineLog.emit("[Passthrough] the session refused the carrier: \(error)", category: .engine)
         }
@@ -191,13 +191,13 @@ final class CarrierHold: @unchecked Sendable {
         }
         let read = session.outputNumberOfChannels
         do {
-            try session.preferChannels(Carrier.channels)
+            try session.preferChannels(Carrier.twoChannel.channels)
         } catch {
-            EngineLog.emit("[Passthrough] receiver reset: \(Carrier.channels) channels refused: \(error)", category: .engine)
+            EngineLog.emit("[Passthrough] receiver reset: \(Carrier.twoChannel.channels) channels refused: \(error)", category: .engine)
         }
         let asked = session.outputNumberOfChannels
         clearChannelPreference(session)
-        EngineLog.emit("[Passthrough] receiver reset: the session read \(read) channels, \(asked) with \(Carrier.channels) asked, "
+        EngineLog.emit("[Passthrough] receiver reset: the session read \(read) channels, \(asked) with \(Carrier.twoChannel.channels) asked, "
                        + "\(session.outputNumberOfChannels) with no preference", category: .engine)
     }
 

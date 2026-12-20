@@ -87,6 +87,11 @@ extension AudioPassthrough {
     }
 }
 
+extension PassthroughFormat {
+    /// The carrier shape this format's bursts ride.
+    var carrier: Carrier { .twoChannel }
+}
+
 /// How FFmpeg's streams map onto the formats.
 extension PassthroughFormat {
     /// The format a track of `codecID` and FFmpeg's `profile` is sent as, or nil for a codec that is

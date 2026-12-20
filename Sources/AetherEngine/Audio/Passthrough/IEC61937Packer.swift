@@ -21,8 +21,8 @@
 
 import Foundation
 
-/// Packs one compressed track into IEC 61937 data bursts for a two-channel 16-bit PCM carrier at
-/// 192 kHz (`PassthroughFormat`), as FFmpeg's `spdif` muxer packs them (IEC 61937-1 for the burst, -3
+/// Packs one compressed track into IEC 61937 data bursts for the two-channel 16-bit PCM carrier at
+/// 192 kHz (`Carrier.twoChannel`) (`PassthroughFormat`), as FFmpeg's `spdif` muxer packs them (IEC 61937-1 for the burst, -3
 /// for AC-3 and E-AC-3, -5 for DTS type IV, -9 for MAT), which the engine's FFmpeg build does not
 /// include; checked byte for byte against it. Dolby Digital is the one departure: its burst stands in
 /// a period four times the standard's, which FFmpeg's muxer has no option for.
@@ -122,7 +122,7 @@ struct IEC61937Packer {
     // MARK: - AC-3 (data type 1)
 
     /// Four times the standard's 1,536 frames: an AC-3 frame's 32 ms on the 192 kHz carrier.
-    static let ac3Period = 6144 * Carrier.bytesPerFrame
+    static let ac3Period = 6144 * Carrier.twoChannel.bytesPerFrame
 
     private func packAC3(_ frame: UnsafeRawBufferPointer) -> Data? {
         // The data type carries the bitstream mode (bsmod, byte 5's low bits); the length is in bits.
@@ -133,7 +133,7 @@ struct IEC61937Packer {
 
     // MARK: - E-AC-3 (data type 21)
 
-    private static let eac3Period = 6144 * Carrier.bytesPerFrame
+    private static let eac3Period = 6144 * Carrier.twoChannel.bytesPerFrame
     private static let eac3BlocksPerFrame = [6, 3, 2, 1]
 
     private mutating func packEAC3(_ frame: UnsafeRawBufferPointer) -> Data? {
@@ -177,7 +177,7 @@ struct IEC61937Packer {
         guard (Carrier.rate * samples) % sampleRate == 0 else { return nil }
         let periodFrames = Carrier.rate * samples / sampleRate
         guard let subtype = [512: 0, 1024: 1, 2048: 2, 4096: 3, 8192: 4, 16384: 5][periodFrames] else { return nil }
-        let period = periodFrames * Carrier.bytesPerFrame
+        let period = periodFrames * Carrier.twoChannel.bytesPerFrame
 
         var size = whole ? frame.count : min(coreSize, frame.count)
         if whole, Self.dtsStartCode.count + 2 + size > period - Self.preambleBytes {

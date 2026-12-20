@@ -22,7 +22,7 @@ struct TrueHDUnitLaying: BurstLaying {
     static let unitFrames = Int64(Carrier.rate / 1200)
     /// How far the frames may run past the unit's slot before the track is left: half a frame, where
     /// the framer itself stops counting what it owes.
-    static let overrunLimit = Int64(MATFramer.frameBytes / 2 / Carrier.bytesPerFrame)
+    static let overrunLimit = PassthroughFormat.trueHD.carrier.frames(bytes: MATFramer.frameBytes / 2)
 
     private var framer = MATFramer(room: MATFramer.roomOnTheCarrier)
     private var silence: SilentTrueHD
@@ -49,7 +49,7 @@ struct TrueHDUnitLaying: BurstLaying {
         while finished.isEmpty {
             // Where the next unit would really play: the burst handed next, and how far into it the
             // framer has laid.
-            let head = position + Int64(framer.bytesInFrame / Carrier.bytesPerFrame)
+            let head = position + PassthroughFormat.trueHD.carrier.frames(bytes: framer.bytesInFrame)
             if inTrack, head - slot > Self.overrunLimit {
                 overran = true
                 leaveTrack()
