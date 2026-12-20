@@ -56,9 +56,9 @@ final class ReceiverSoundTests: XCTestCase {
         func shutGate() { lock.withLock { shut = true } }
         func openGate() { lock.withLock { shut = false } }
 
-        func run() async {
+        func run(for carrier: Carrier) async {
             lock.withLock { count += 1 }
-            log.add("reset")
+            log.add(carrier == .twoChannel ? "reset" : "reset \(carrier.channels)")
             while lock.withLock({ shut }) { try? await Task.sleep(nanoseconds: 1_000_000) }
         }
     }

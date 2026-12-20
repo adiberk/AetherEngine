@@ -24,6 +24,8 @@ final class FakeCarrierSession: CarrierSession {
     var leavesByHDMI = true
     /// The writes `putBack` is refused: "multichannel", "rate", "channels".
     var refusesPuttingBack: Set<String> = []
+    /// The channel count past which the session throws, as a route refusing an ask does (-50).
+    var throwsAbove: Int?
     /// Every write, in order: "carrier <rate> <channels or -> <active>", "active multichannel <bool>", "channels <n>".
     let log = StepLog()
 
@@ -49,6 +51,7 @@ final class FakeCarrierSession: CarrierSession {
 
     func preferChannels(_ count: Int) throws {
         log.add("channels \(count)")
+        if let throwsAbove, count > throwsAbove { throw NSError(domain: NSOSStatusErrorDomain, code: -50) }
         preferredOutputNumberOfChannels = count
         if count > 0, !wrapsInMAT { outputNumberOfChannels = min(count, maximumOutputNumberOfChannels) }
     }

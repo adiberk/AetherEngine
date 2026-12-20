@@ -15,8 +15,14 @@ public enum AudioPassthroughRefusal: Sendable, Equatable {
     /// The output sends everything as Dolby MAT (the Apple TV's Continuous Audio Connection): 48 kHz
     /// whatever is asked, 32 channels, an IO buffer of one MAT frame.
     case outputWrapsInDolbyMAT
-    /// The output gave another rate or more channels than the carrier needs.
+    /// The output gave another rate or another channel count than the carrier needs.
     case outputRefused(sampleRate: Int, channels: Int)
+    /// The route offers fewer channels than the carrier needs (TrueHD's eight): nothing was asked past
+    /// what it offers.
+    case notEnoughChannels(available: Int)
+    /// The system's audio service was reset while the eight-channel carrier was held or just after it
+    /// was asked: that carrier is not asked again until the app starts again.
+    case audioServerReset
     /// No audio session on this platform (macOS).
     case noAudioSession
     /// The sound doesn't leave by HDMI (AirPlay, AirPods, the TV's speakers by another way, or no

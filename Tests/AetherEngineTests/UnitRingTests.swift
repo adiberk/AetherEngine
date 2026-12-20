@@ -6,7 +6,7 @@ import CoreMedia
 /// as one unbroken run; zeros only where nothing was written; no room past its capacity; and its clock
 /// taken from each render's host time and the output's latency.
 final class UnitRingTests: XCTestCase {
-    private let carrier = Carrier(channels: 8)
+    private let carrier = Carrier.eightChannel
 
     private func words(_ frames: Int, _ value: UInt8) -> Data {
         Data(repeating: value, count: frames * carrier.bytesPerFrame)

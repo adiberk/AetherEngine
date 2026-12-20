@@ -3,10 +3,10 @@ import AVFoundation
 
 /// What runs the receiver's reset: `ReceiverReset` on a device, a fake in the tests.
 protocol ReceiverResetting: Sendable {
-    /// Runs the reset to its end, the carrier's rate asked inside it; or, when the task running it is
-    /// cancelled (its player closed), at once to an end in order: the waits wake, the clip is stopped
-    /// and let go, and the rate is not asked.
-    func run() async
+    /// Runs the reset for `carrier` to its end, the carrier's rate asked inside it; or, when the task
+    /// running it is cancelled (its player closed), at once to an end in order: the waits wake, the clip
+    /// is stopped and let go, and the rate is not asked.
+    func run(for carrier: Carrier) async
 }
 
 /// The receiver's reset: what brings an HDMI output whose bursts play as static back to decoding them.
@@ -22,8 +22,13 @@ protocol ReceiverResetting: Sendable {
 /// (`Resources/silent-atmos.mp4`) looped for `atmos` seconds and let go, the carrier's rate asked, then
 /// `settle` seconds. The stream opens behind it, its two channels asked with the carrier's hold.
 ///
-/// Every write to the session goes through the carrier (`CarrierHold.readyForReset()`,
-/// `askRate()`), so the session's rate has one writer, and a release puts back what the session had
+/// For the eight-channel shape it is upstream's eight-channel `prepare`: multichannel content on, the
+/// session active, eight asked and cleared (never past what the route offers), no silent Atmos
+/// (`Carrier.atmosBeforeRate`: the one receiver that decoded eight channels did so with no such
+/// detour), the rate, the settle. Never heard here.
+///
+/// Every write to the session goes through the carrier (`CarrierHold.readyForReset(_:)`,
+/// `askRate(_:)`), so the session's rate has one writer, and a release puts back what the session had
 /// before the reset. `ReceiverSound` runs it when a stream opens from rest, and cuts it short when the
 /// player it runs for closes; nothing else does.
 final class ReceiverReset: ReceiverResetting {
@@ -45,18 +50,21 @@ final class ReceiverReset: ReceiverResetting {
         self.wait = wait
     }
 
-    func run() async {
-        EngineLog.emit("[Passthrough] receiver reset: begins (silent Atmos \(Self.atmos) s, the carrier's rate, \(Self.settle) s to settle)",
-                       category: .engine)
-        carrier.readyForReset()
+    func run(for shape: Carrier) async {
+        EngineLog.emit("[Passthrough] receiver reset for \(shape.channels) channels: begins ("
+                       + (shape.atmosBeforeRate ? "silent Atmos \(Self.atmos) s, " : "")
+                       + "the carrier's rate, \(Self.settle) s to settle)", category: .engine)
+        carrier.readyForReset(shape)
         guard !Task.isCancelled else { return cutShort() }
-        await clip.start()
-        EngineLog.emit("[Passthrough] receiver reset: silent Atmos playing", category: .engine)
-        await wait(Self.atmos)
-        await clip.stop()
-        guard !Task.isCancelled else { return cutShort() }
-        EngineLog.emit("[Passthrough] receiver reset: silent Atmos stopped after \(Self.atmos) s", category: .engine)
-        carrier.askRate()
+        if shape.atmosBeforeRate {
+            await clip.start()
+            EngineLog.emit("[Passthrough] receiver reset: silent Atmos playing", category: .engine)
+            await wait(Self.atmos)
+            await clip.stop()
+            guard !Task.isCancelled else { return cutShort() }
+            EngineLog.emit("[Passthrough] receiver reset: silent Atmos stopped after \(Self.atmos) s", category: .engine)
+        }
+        carrier.askRate(shape)
         await wait(Self.settle)
         EngineLog.emit("[Passthrough] receiver reset: settled \(Self.settle) s, done", category: .engine)
     }

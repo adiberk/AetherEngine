@@ -24,7 +24,7 @@ final class ReceiverResetTests: XCTestCase {
     /// the Atmos, and the rate asked only after it, alone, before the settle.
     func testTheResetRunsUpstreamsStepsInTheHeardOrder() async {
         let session = FakeCarrierSession()
-        await reset(session).run()
+        await reset(session).run(for: .twoChannel)
         XCTAssertEqual(session.log.steps, [
             "active multichannel false",
             "channels 2",
@@ -43,7 +43,7 @@ final class ReceiverResetTests: XCTestCase {
         let session = FakeCarrierSession()
         session.outputNumberOfChannels = 2
         session.preferredOutputNumberOfChannels = 0
-        await reset(session).run()
+        await reset(session).run(for: .twoChannel)
         XCTAssertEqual(session.log.steps, ["active multichannel false", "channels 2", "channels 0", "atmos start", "wait 4.0",
                                            "atmos stop", "carrier 192000 - false", "wait 2.0"])
     }
@@ -52,11 +52,34 @@ final class ReceiverResetTests: XCTestCase {
     func testAReleaseAfterTheResetPutsBackWhatWasThereBefore() async {
         let session = FakeCarrierSession()
         let carrier = CarrierHold(session: session)
-        await reset(session, carrier: carrier).run()
-        XCTAssertEqual(carrier.hold(), .held)
+        await reset(session, carrier: carrier).run(for: .twoChannel)
+        XCTAssertEqual(carrier.hold(.twoChannel), .held)
         carrier.giveBack()
         XCTAssertEqual(session.preferredSampleRate, 48_000)
         XCTAssertEqual(session.preferredOutputNumberOfChannels, 6)
         XCTAssertTrue(session.supportsMultichannelContent)
+    }
+
+    /// Eight channels: upstream's eight-channel preparation, multichannel on, eight asked and cleared
+    /// whatever the session reads, no silent Atmos, then the rate and the settle.
+    func testTheEightChannelResetAsksEightAndClearsItWithNoAtmos() async {
+        let session = FakeCarrierSession()
+        await reset(session).run(for: .eightChannel)
+        XCTAssertEqual(session.log.steps, [
+            "active multichannel true",
+            "channels 0",
+            "channels 8",
+            "channels 0",
+            "carrier 192000 - false",
+            "wait 2.0",
+        ])
+    }
+
+    /// A route that offers fewer than eight is never asked for eight, even by the reset.
+    func testTheEightChannelResetNeverAsksPastWhatTheRouteOffers() async {
+        let session = FakeCarrierSession()
+        session.maximumOutputNumberOfChannels = 6
+        await reset(session).run(for: .eightChannel)
+        XCTAssertFalse(session.log.steps.contains("channels 8"))
     }
 }

@@ -18,7 +18,7 @@ import AetherLibavcodec
 @Suite("A passed-through film on the software path from end to end", .serialized)
 struct SoftwarePassedThroughFlowTests {
     private final class NoWaitReset: ReceiverResetting, @unchecked Sendable {
-        func run() async {}
+        func run(for carrier: Carrier) async {}
     }
 
     /// The film, its sound on a recorder whose clock is the host's, and the hosts that play its picture.

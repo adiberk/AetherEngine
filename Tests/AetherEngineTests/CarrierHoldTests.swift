@@ -5,22 +5,22 @@ import XCTest
 /// left for its caller to give back once nothing plays on it.
 final class CarrierHoldTests: XCTestCase {
     func testTheCarrierIsRefusedWhenEverythingGoesOutAsDolbyMAT() {
-        XCTAssertEqual(CarrierHold.verdict(grantedRate: 192_000, outputChannels: 2, ioBufferDuration: 0.0053), .held)
-        XCTAssertEqual(CarrierHold.verdict(grantedRate: 48_000, outputChannels: 32, ioBufferDuration: 0.0200), .refused(.outputWrapsInDolbyMAT))
-        XCTAssertEqual(CarrierHold.verdict(grantedRate: 96_000, outputChannels: 2, ioBufferDuration: 0.0107),
+        XCTAssertEqual(CarrierHold.verdict(grantedRate: 192_000, outputChannels: 2, ioBufferDuration: 0.0053, carrier: .twoChannel), .held)
+        XCTAssertEqual(CarrierHold.verdict(grantedRate: 48_000, outputChannels: 32, ioBufferDuration: 0.0200, carrier: .twoChannel), .refused(.outputWrapsInDolbyMAT))
+        XCTAssertEqual(CarrierHold.verdict(grantedRate: 96_000, outputChannels: 2, ioBufferDuration: 0.0107, carrier: .twoChannel),
                        .refused(.outputRefused(sampleRate: 96_000, channels: 2)))
     }
 
     func testTheCarrierIsHeldUntilItIsGivenBackAndAskingAgainChangesNothing() {
         let session = FakeCarrierSession()
         let carrier = CarrierHold(session: session)
-        XCTAssertEqual(carrier.hold(), .held)
+        XCTAssertEqual(carrier.hold(.twoChannel), .held)
         XCTAssertTrue(carrier.isHeld)
         XCTAssertEqual(session.sampleRate, 192_000)
         XCTAssertEqual(session.outputNumberOfChannels, 2)
         XCTAssertFalse(session.supportsMultichannelContent)
         // A second title, a seek or a restart asks again: the same rate, still held.
-        XCTAssertEqual(carrier.hold(), .held)
+        XCTAssertEqual(carrier.hold(.twoChannel), .held)
         XCTAssertEqual(session.sampleRate, 192_000)
         XCTAssertTrue(carrier.isHeld)
         carrier.giveBack()
@@ -51,13 +51,13 @@ final class CarrierHoldTests: XCTestCase {
         let session = FakeCarrierSession()
         session.wrapsInMAT = true
         let carrier = CarrierHold(session: session)
-        XCTAssertEqual(carrier.hold(), .refused(.outputWrapsInDolbyMAT))
+        XCTAssertEqual(carrier.hold(.twoChannel), .refused(.outputWrapsInDolbyMAT))
         XCTAssertTrue(carrier.isHeld, "still the caller's to give back")
         carrier.giveBack()
         XCTAssertFalse(carrier.isHeld)
         XCTAssertEqual(session.preferredSampleRate, 48_000)
         XCTAssertTrue(session.supportsMultichannelContent)
-        XCTAssertEqual(CarrierHold(session: nil).hold(), .refused(.noAudioSession))
+        XCTAssertEqual(CarrierHold(session: nil).hold(.twoChannel), .refused(.noAudioSession))
     }
 
     /// Off HDMI the stream's carrier is refused before the session is touched.
@@ -65,8 +65,78 @@ final class CarrierHoldTests: XCTestCase {
         let session = FakeCarrierSession()
         session.leavesByHDMI = false
         let carrier = CarrierHold(session: session)
-        XCTAssertEqual(carrier.hold(), .refused(.notHDMI))
+        XCTAssertEqual(carrier.hold(.twoChannel), .refused(.notHDMI))
         XCTAssertEqual(session.asks, 0)
         XCTAssertFalse(carrier.isHeld)
+    }
+
+    // MARK: - Eight channels
+
+    func testEightChannelsAreHeldOnlyAt192kHzWithEightChannels() {
+        XCTAssertEqual(CarrierHold.verdict(grantedRate: 192_000, outputChannels: 8, ioBufferDuration: 0.0053, carrier: .eightChannel), .held)
+        XCTAssertEqual(CarrierHold.verdict(grantedRate: 192_000, outputChannels: 2, ioBufferDuration: 0.0053, carrier: .eightChannel),
+                       .refused(.outputRefused(sampleRate: 192_000, channels: 2)))
+        XCTAssertEqual(CarrierHold.verdict(grantedRate: 192_000, outputChannels: 8, ioBufferDuration: 0.0053, carrier: .twoChannel),
+                       .refused(.outputRefused(sampleRate: 192_000, channels: 8)))
+        XCTAssertEqual(CarrierHold.verdict(grantedRate: 48_000, outputChannels: 32, ioBufferDuration: 0.0200, carrier: .eightChannel),
+                       .refused(.outputWrapsInDolbyMAT))
+    }
+
+    /// Upstream's order: multichannel on and active, eight asked, read, cleared to no preference, and
+    /// only then the rate; the preference is never left at eight (the 27.4 beta's crash had it left).
+    func testEightChannelsAreAskedReadAndClearedBeforeTheRate() {
+        let session = FakeCarrierSession()
+        session.supportsMultichannelContent = false
+        let carrier = CarrierHold(session: session)
+        XCTAssertEqual(carrier.hold(.eightChannel), .held)
+        XCTAssertEqual(session.log.steps, ["active multichannel true", "channels 8", "channels 0", "carrier 192000 - true"])
+        XCTAssertEqual(session.preferredOutputNumberOfChannels, 0)
+        XCTAssertEqual(session.outputNumberOfChannels, 8)
+        carrier.giveBack()
+        XCTAssertEqual(session.preferredSampleRate, 48_000)
+        XCTAssertEqual(session.preferredOutputNumberOfChannels, 6)
+        XCTAssertFalse(session.supportsMultichannelContent)
+    }
+
+    /// A route that offers fewer than eight channels is refused with nothing asked: no channels, no rate.
+    func testARouteOfferingFewerThanEightIsRefusedWithNothingAsked() {
+        let session = FakeCarrierSession()
+        session.maximumOutputNumberOfChannels = 6
+        let carrier = CarrierHold(session: session)
+        XCTAssertEqual(carrier.hold(.eightChannel), .refused(.notEnoughChannels(available: 6)))
+        XCTAssertEqual(session.log.steps, [])
+        XCTAssertFalse(carrier.isHeld)
+        XCTAssertEqual(carrier.hold(.twoChannel), .held, "two channels are not barred by it")
+    }
+
+    /// A session that throws on eight is a refusal, asked once: the preference cleared, no rate asked.
+    func testASessionThatThrowsOnEightIsRefusedOnceWithNoRateAsked() {
+        let session = FakeCarrierSession()
+        session.throwsAbove = 6
+        let carrier = CarrierHold(session: session)
+        XCTAssertEqual(carrier.hold(.eightChannel), .refused(.notEnoughChannels(available: 8)))
+        XCTAssertEqual(session.log.steps, ["active multichannel true", "channels 8", "channels 0"])
+        carrier.giveBack()
+        XCTAssertFalse(carrier.isHeld)
+    }
+
+    /// The system's audio service reset under eight channels, or within ten seconds of asking them, bars
+    /// them until the app starts again; two channels go on; a reset long after an ask bars nothing.
+    func testAnAudioServerResetUnderEightChannelsBarsThemUntilTheAppStartsAgain() {
+        final class Clock: @unchecked Sendable { var now: TimeInterval = 100 }
+        let clock = Clock()
+        let session = FakeCarrierSession()
+        let carrier = CarrierHold(session: session, now: { clock.now })
+        XCTAssertEqual(carrier.hold(.eightChannel), .held)
+        carrier.giveBack()
+        clock.now += 30
+        carrier.audioServerWasReset()
+        XCTAssertEqual(carrier.hold(.eightChannel), .held, "a reset long after the ask, with nothing held, bars nothing")
+        carrier.audioServerWasReset()
+        carrier.giveBack()
+        let asks = session.log.steps.count
+        XCTAssertEqual(carrier.hold(.eightChannel), .refused(.audioServerReset))
+        XCTAssertEqual(session.log.steps.count, asks, "nothing asked")
+        XCTAssertEqual(carrier.hold(.twoChannel), .held)
     }
 }

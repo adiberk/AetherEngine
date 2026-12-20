@@ -246,7 +246,7 @@ final class ReceiverLine: @unchecked Sendable {
     func outputChanged(caller: Int) {
         turns.take { [self] in
             guard let current = lock.withLock({ opened }), current.caller == caller else { return }
-            if case .refused(let why) = carrier.hold() { moveToDecoded(current, why) }
+            if case .refused(let why) = carrier.hold(current.silence.format.carrier) { moveToDecoded(current, why) }
         }
     }
 
@@ -290,7 +290,7 @@ final class ReceiverLine: @unchecked Sendable {
         }
         if let current = lock.withLock({ opened }) {
             if current.caller == caller {
-                if case .refused(let why) = carrier.hold() {
+                if case .refused(let why) = carrier.hold(format.carrier) {
                     stopAndGiveBack(current, "the carrier was refused for the next track")
                     return .decodes(why)
                 }
@@ -301,15 +301,19 @@ final class ReceiverLine: @unchecked Sendable {
             // Another player's stream: it ends first, and this one opens from rest.
             await endTheStream(for: caller, "another player opens its own stream")
         }
+        if let refused = carrier.refusal(before: format.carrier) {
+            giveBackCarrier("the carrier was refused before anything was asked")
+            return .decodes(refused)
+        }
         if carrier.leavesByHDMI {
-            await runReset(for: caller, number: number)
+            await runReset(for: caller, number: number, shape: format.carrier)
             guard !closed(after: number, caller: caller) else {
                 EngineLog.emit("[Passthrough] closed while the receiver's reset ran: no stream opens", category: .engine)
                 giveBackCarrier("no stream opened behind the reset")
                 return sent
             }
         }
-        if case .refused(let why) = carrier.hold() {
+        if case .refused(let why) = carrier.hold(format.carrier) {
             giveBackCarrier("the carrier was refused")
             return .decodes(why)
         }
@@ -319,8 +323,8 @@ final class ReceiverLine: @unchecked Sendable {
 
     /// The receiver's reset for `caller`'s open numbered `number`, run inside its turn and cut short by
     /// that caller's close, said before it starts or while it runs.
-    private func runReset(for caller: Int, number: Int) async {
-        let running = Task { [reset] in await reset.run() }
+    private func runReset(for caller: Int, number: Int, shape: Carrier) async {
+        let running = Task { [reset] in await reset.run(for: shape) }
         let closedAlready = lock.withLock { () -> Bool in
             let closed = closedThrough[caller].map { $0 >= number } ?? false
             if !closed { resetting = (caller, number, running) }

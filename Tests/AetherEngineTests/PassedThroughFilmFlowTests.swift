@@ -14,7 +14,7 @@ import Testing
 @Suite("A passed-through film from end to end")
 struct PassedThroughFilmFlowTests {
     private final class NoWaitReset: ReceiverResetting, @unchecked Sendable {
-        func run() async {}
+        func run(for carrier: Carrier) async {}
     }
 
     /// The film, its sound on a recorder, and the clock the script moves.
