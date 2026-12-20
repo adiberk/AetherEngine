@@ -8,11 +8,11 @@ extension SoftwarePlaybackHost {
 
     /// The session's track as the receiver's stream will send it, when the host asked for passthrough
     /// (`audioPassthrough`, with a film to drive it: `passedThroughFilm`) and the track itself decides so (`AudioPassthrough.trackVerdict`): its packets
-    /// go to a queue the stream reads (`TrackPacketQueue`) and this host's renderer carries nothing. The
+    /// go to a queue the stream reads (`TrackPacketQueue`, made here and only for such a track) and this host's renderer carries nothing. The
     /// carrier is not asked here: the sound's owner asks it when the film opens the stream, and a refusal
     /// there moves the title to decoded sound. Nil means "decoded as usual", with the reason in
     /// `audioPassthroughRefusal` for a format passthrough knows. Live sessions and shaped sound decode.
-    func passedThroughTrack(stream: UnsafeMutablePointer<AVStream>, isLive: Bool, into packets: TrackPacketQueue) -> PassedThroughTrack? {
+    func passedThroughTrack(stream: UnsafeMutablePointer<AVStream>, isLive: Bool) -> (track: PassedThroughTrack, packets: TrackPacketQueue)? {
         audioPassthroughRefusal = nil
         guard let passthrough = audioPassthrough, passedThroughFilm != nil, !isLive, !audioShaping.isActive,
               let par = stream.pointee.codecpar else { return nil }
@@ -21,7 +21,8 @@ extension SoftwarePlaybackHost {
         case .sends(let format, _):
             EngineLog.emit("[SWHost] audio: \(format) passed through: its packets go to the receiver's stream, "
                            + "the renderer carries nothing", category: .swPlayback)
-            return PassedThroughTrack(track: track, format: format, packets: packets)
+            let packets = TrackPacketQueue()
+            return (PassedThroughTrack(track: track, format: format, packets: packets), packets)
         case .decodes(let reason):
             audioPassthroughRefusal = reason
             EngineLog.emit("[SWHost] audio: passthrough refused (\(reason)); decoding as usual", category: .swPlayback)

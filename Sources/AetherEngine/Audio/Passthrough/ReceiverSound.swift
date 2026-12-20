@@ -94,7 +94,7 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
     func hold() { line.hold(caller: caller) }
     func mute(_ on: Bool) { line.mute(on, caller: caller) }
     func setLipSync(_ offset: CMTime) { line.setLipSync(offset, caller: caller) }
-    var losesNothingFrom: CMTime? { line.stream(of: caller)?.losesNothingFrom }
+    var losesNothingFrom: CMTime? { line.losesNothingFrom(caller: caller) }
     var pictureClock: CMClock? { line.stream(of: caller)?.pictureClock }
     func film(atHostTime hostTime: CMTime) -> CMTime? { line.film(atHostTime: hostTime, caller: caller) }
     var counted: ReceiverStream.Counters? { line.stream(of: caller)?.counted }
@@ -208,6 +208,13 @@ final class ReceiverLine: @unchecked Sendable {
 
     func setLipSync(_ offset: CMTime, caller: Int) {
         lock.withLock { lipSync[caller] = offset }
+    }
+
+    /// The stream's floor as `caller`'s runs see it: a run's host time has the lip-sync offset added, so
+    /// a negative offset needs the run that much later to lose nothing.
+    func losesNothingFrom(caller: Int) -> CMTime? {
+        let (stream, offset) = lock.withLock { (opened?.caller == caller ? opened?.stream : nil, lipSync[caller] ?? .zero) }
+        return stream?.losesNothingFrom.map { CMTimeSubtract($0, offset) }
     }
 
     func film(atHostTime hostTime: CMTime, caller: Int) -> CMTime? {

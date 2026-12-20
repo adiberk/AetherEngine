@@ -2,9 +2,10 @@ import Testing
 @testable import AetherEngine
 
 /// With passthrough off (the host's switch off, its default: `LoadOptions.audioPassthrough` nil or
-/// empty) nothing of passthrough is made: the paths every title takes (play, pause, stop, a native or a
-/// software load) reach no film, no carrier and no stream, so no session is written, no observer
-/// registered and no output built.
+/// empty) nothing of passthrough is made: the paths every title takes (play, pause, stop, the awaited
+/// end, a native or a software load) reach no film, so no stream, no carrier, no timebase watch and no
+/// track queue (each made only for a film's passed-through track), and nothing is read from the
+/// process's state, which other suites running beside this one may have used.
 @Suite("Passthrough off makes nothing of it")
 struct PassthroughOffTests {
     @MainActor
@@ -16,7 +17,6 @@ struct PassthroughOffTests {
         engine.stop()
         await engine.end()
         #expect(engine.passedThroughFilm == nil)
-        #expect(CarrierHold.made == nil)
     }
 
     @MainActor
@@ -38,10 +38,7 @@ struct PassthroughOffTests {
         host.pause()
         #expect(engine.passedThroughFilm == nil)
         #expect(host.passedThroughFilm == nil)
-        #expect(!host.watchesThePicture)
         #expect(host.avPlayer.sourceClock == nil)
-        #expect(CarrierHold.made == nil)
-        #expect(!AetherEngine.passthroughCarrierIsHeld)
     }
 
     @MainActor
@@ -63,6 +60,5 @@ struct PassthroughOffTests {
         #expect(host.audioRoute == .pcm)
         #expect(host.audioDelivery == .decoded)
         #expect(host.audioPassthroughRefusal == nil)
-        #expect(CarrierHold.made == nil)
     }
 }

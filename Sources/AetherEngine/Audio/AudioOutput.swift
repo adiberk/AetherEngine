@@ -89,9 +89,10 @@ final class AudioOutput: @unchecked Sendable {
     }
 
     /// Every rate write goes through here. Called with `lock` held. On a passed-through title every start
-    /// is scheduled at a host time from which its sound loses nothing, and every write is said to the
-    /// sound as where the picture is at that host time (`SoundTie`).
-    private func commandRate(_ rate: Float, time: CMTime, atHostTime host: CMTime? = nil) {
+    /// is scheduled at a host time from which its sound loses nothing (`floor`, read before the lock by
+    /// `soundLosesNothingFrom()`), and every write is said to the sound as where the picture is at that
+    /// host time (`SoundTie`).
+    private func commandRate(_ rate: Float, time: CMTime, atHostTime host: CMTime? = nil, floor: CMTime? = nil) {
         commandedRate = rate
         guard let tie = _soundTie else {
             if let host {
@@ -102,7 +103,7 @@ final class AudioOutput: @unchecked Sendable {
             return
         }
         let now = CMClockGetTime(CMClockGetHostTimeClock())
-        let at = rate == 0 ? now : SoundTie.start(asked: host ?? now, soundLosesNothingFrom: tie.soundLosesNothingFrom())
+        let at = rate == 0 ? now : SoundTie.start(asked: host ?? now, soundLosesNothingFrom: floor)
         synchronizer.setRate(rate, time: time, atHostTime: at)
         tie.moved(PictureReading(film: timeline.sourceTime(forRenderer: time), hostTime: at, rate: Double(rate),
                                  rateAgainstSound: nil))
@@ -121,10 +122,21 @@ final class AudioOutput: @unchecked Sendable {
         /// output's lock held: it must not call back into the output.
         let moved: @Sendable (PictureReading) -> Void
 
-        /// When a start asked for `asked` happens: then, or later if the sound would lose some of it.
+        /// How long the start may take to reach the sound past the moment it loses nothing from: the
+        /// start is said to the sound through the main actor, and the stream lays on meanwhile.
+        static let reachesTheSoundWithin = CMTime(value: 1, timescale: 10)
+
+        /// When a start asked for `asked` happens: then, or later if the sound would lose some of it by
+        /// the time it hears of it.
         static func start(asked: CMTime, soundLosesNothingFrom: CMTime?) -> CMTime {
-            soundLosesNothingFrom.map { CMTimeMaximum(asked, $0) } ?? asked
+            soundLosesNothingFrom.map { CMTimeMaximum(asked, CMTimeAdd($0, reachesTheSoundWithin)) } ?? asked
         }
+    }
+
+    /// The tied sound's floor (`SoundTie.soundLosesNothingFrom`), read before this output's lock is taken
+    /// and never under it: the sound takes its own locks to answer.
+    private func soundLosesNothingFrom() -> CMTime? {
+        soundTie?.soundLosesNothingFrom()
     }
 
     /// Set on the main actor before the clock is armed, for a passed-through title only.
@@ -318,6 +330,7 @@ final class AudioOutput: @unchecked Sendable {
             seekClock(to: currentTime, rate: rate, ifRevision: revision)
             return
         }
+        let floor = rate > 0 ? soundLosesNothingFrom() : nil
         lock.lock()
         if (rate != 0 && !playbackEnabled) || (revision != nil && revision != _clockCommandRevision) {
             lock.unlock()
@@ -327,7 +340,7 @@ final class AudioOutput: @unchecked Sendable {
         endPreroll()
         let at = synchronizer.currentTime()
         let sourceSeconds = timeline.sourceSeconds(forRenderer: at.seconds)
-        commandRate(rate, time: at)
+        commandRate(rate, time: at, floor: floor)
         lock.unlock()
         EngineLog.emit("[AudioOutput] setRate \(rate) at t=\(String(format: "%.3f", sourceSeconds))", category: .swPlayback)
     }
@@ -570,6 +583,7 @@ final class AudioOutput: @unchecked Sendable {
         // Asked before taking `lock`: the gate reads the video renderer's state under its own lock.
         let preroll = rate > 0 ? videoPrerollSatisfied?(time.seconds) : nil
         let progress = preroll == false ? videoPrerollProgress?() : nil
+        let floor = rate > 0 ? soundLosesNothingFrom() : nil
         lock.lock()
         defer { lock.unlock() }
         if let revision, revision != _clockCommandRevision { return }
@@ -579,9 +593,9 @@ final class AudioOutput: @unchecked Sendable {
         endPreroll()
         switch rate > 0 ? preroll : nil {
         case nil:
-            commandRate(rate, time: timeline.rendererTime(forSource: time))
+            commandRate(rate, time: timeline.rendererTime(forSource: time), floor: floor)
         case true?:
-            startAfterPreroll(rate: rate, time: time)
+            startAfterPreroll(rate: rate, time: time, floor: floor)
         case false?:
             commandRate(0, time: timeline.rendererTime(forSource: time))
             let gen = prerollGeneration
@@ -703,6 +717,7 @@ final class AudioOutput: @unchecked Sendable {
             }
             return
         }
+        let floor = soundLosesNothingFrom()
         lock.lock()
         defer { lock.unlock() }
         guard playbackEnabled, prerollGeneration == wait.gen, let rate = prerollRate else { return }
@@ -710,7 +725,7 @@ final class AudioOutput: @unchecked Sendable {
         EngineLog.emit("[AudioOutput] preroll \(ready ? "ready" : "timed out") after "
                        + "\(String(format: "%.0f", waited * 1000)) ms; starting at t=\(String(format: "%.3f", wait.time.seconds)) rate=\(rate)",
                        category: .swPlayback)
-        startAfterPreroll(rate: rate, time: wait.time)
+        startAfterPreroll(rate: rate, time: wait.time, floor: floor)
         let release: ClockHoldRelease = ready ? .ready(waitedSeconds: waited) : .timedOut(waitedSeconds: waited)
         _onPrerollTransition?(PrerollTransition(generation: wait.gen, event: .released(release)))
     }
@@ -738,18 +753,18 @@ final class AudioOutput: @unchecked Sendable {
     }
 
     /// Starts the clock `prerollStartLead` from now, or at once on a route that plays later than the
-    /// lead. Called with `lock` held.
-    private func startAfterPreroll(rate: Float, time: CMTime) {
+    /// lead. Called with `lock` held; `floor` read before it.
+    private func startAfterPreroll(rate: Float, time: CMTime, floor: CMTime?) {
         let latency = outputLatency()
         guard Self.prerollStartsAtHostTime(outputLatency: latency) else {
             EngineLog.emit("[AudioOutput] route latency \(String(format: "%.0f", latency * 1000)) ms exceeds the "
                            + "preroll lead; starting unscheduled", category: .swPlayback)
-            commandRate(rate, time: timeline.rendererTime(forSource: time))
+            commandRate(rate, time: timeline.rendererTime(forSource: time), floor: floor)
             return
         }
         let hostNow = CMClockGetTime(CMClockGetHostTimeClock())
         let host = CMTimeAdd(hostNow, CMTime(seconds: Self.prerollStartLead, preferredTimescale: 1_000_000_000))
-        commandRate(rate, time: timeline.rendererTime(forSource: time), atHostTime: host)
+        commandRate(rate, time: timeline.rendererTime(forSource: time), atHostTime: host, floor: floor)
     }
 
     /// Retires the current preroll chain, and reports a hold that was still waiting as cancelled.

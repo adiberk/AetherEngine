@@ -514,6 +514,19 @@ final class ReceiverSoundTests: XCTestCase {
         XCTAssertNil(sound.pictureClock)
     }
 
+    /// A negative lip sync puts every run that much earlier on the stream, so the floor a host schedules
+    /// its starts by is that much later; a positive one, earlier.
+    func testTheFloorCountsTheLipSync() async throws {
+        let sound = sound()
+        _ = await open(sound, Self.dolbyPlus)
+        let floor = try XCTUnwrap(sound.losesNothingFrom)
+        sound.setLipSync(CMTime(value: -1, timescale: 10))
+        XCTAssertEqual(Self.seconds(sound.losesNothingFrom)! - Self.seconds(floor)!, 0.1, accuracy: 0.0001)
+        sound.setLipSync(CMTime(value: 1, timescale: 10))
+        XCTAssertEqual(Self.seconds(sound.losesNothingFrom)! - Self.seconds(floor)!, -0.1, accuracy: 0.0001)
+        await close(sound)
+    }
+
     /// The track of `passthrough-eac3.mka`, its packets a burst apart.
     private static func clipSource() throws -> ClipSource {
         let packets = try PassthroughClip.packets(PassthroughClip.url("passthrough-eac3.mka"))

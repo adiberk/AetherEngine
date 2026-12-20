@@ -81,11 +81,8 @@ final class CarrierHold: @unchecked Sendable {
         }
     }
 
-    /// The process's carrier if passthrough has made it; nil while nothing has used passthrough.
-    static var made: CarrierHold? { making.withLock { one } }
-
     /// Whether the process's carrier is held, without making it.
-    static var isHeldNow: Bool { made?.isHeld ?? false }
+    static var isHeldNow: Bool { making.withLock { one }?.isHeld ?? false }
 
     /// Whether the session as it reads back carries the bursts. With the Apple TV's Continuous Audio
     /// Connection on, every sound goes out wrapped in Dolby MAT: the session stays at 48 kHz whatever

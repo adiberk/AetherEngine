@@ -5,7 +5,8 @@ import CoreMedia
 /// receiver's stream reads them here (`TrackSource`). The host's demux loop adds each packet as it reads
 /// it, a few seconds ahead of the picture (paced like any track's lead), and a seek empties the queue;
 /// a packet stays until the stream has read `keptBehind` past it, long enough for a resume to read again
-/// from where the picture stopped. The software path reads its file once, in order, and keeps no
+/// from where the picture stopped, and never longer than `keptSpan` behind the newest, so a track the
+/// stream is not reading (muted while the film plays) never grows with the film. The software path reads its file once, in order, and keeps no
 /// segments, so nothing here is keyed by segment (`TrackPacketStore` is the AVPlayer path's).
 ///
 /// Its own lock: written on the demux thread, read on the stream's queue, emptied on the main actor.
@@ -15,6 +16,10 @@ final class TrackPacketQueue: TrackSource, @unchecked Sendable {
     /// How far behind the last packet the stream read one is kept: past the stream's lead and the run's
     /// `TrackReader.resumeReach`, so a resume reads again from where the track stopped.
     static let keptBehind = CMTime(value: 2, timescale: 1)
+    /// How far behind the newest packet any is kept, read or not: past the demux loop's lead
+    /// (`AudioLookaheadPolicy.targetLeadSeconds`) and `keptBehind`, with room. A muted track's stream
+    /// lays its silence without reading; unmuted, it reads again from the film's place, within this.
+    static let keptSpan = CMTime(value: 12, timescale: 1)
 
     private let lock = NSLock()
     private var packets: [TrackPacket] = []
@@ -32,6 +37,8 @@ final class TrackPacketQueue: TrackSource, @unchecked Sendable {
             guard epoch == _epoch else { return }
             packets.append(TrackPacket(film: film, order: nextOrder, data: data))
             nextOrder += 1
+            let oldest = CMTimeSubtract(film, Self.keptSpan)
+            packets.removeFirst(packets.prefix { CMTimeCompare($0.film, oldest) < 0 }.count)
         }
     }
 

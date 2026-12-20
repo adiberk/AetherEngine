@@ -49,6 +49,16 @@ struct TrackPacketQueueTests {
                 "kept from \(CMTimeGetSeconds(kept.film)) s with the read at \(CMTimeGetSeconds(packet.film)) s")
         #expect(queue.packet(after: kept) != nil, "the chain still runs from what is kept")
     }
+
+    @Test("A track nobody reads (muted while the film plays) is kept no further back than keptSpan, and reads on from its place")
+    func anUnreadTrackIsBounded() throws {
+        let queue = Self.filled(seconds: 120)
+        let oldest = try #require(queue.packet(from: .zero))
+        #expect(CMTimeGetSeconds(oldest.film) >= 120 - 0.032 - CMTimeGetSeconds(TrackPacketQueue.keptSpan) - 0.001,
+                "kept from \(CMTimeGetSeconds(oldest.film)) s after two minutes unread")
+        let unmuted = try #require(queue.packet(from: Self.film(116)))
+        #expect(queue.packet(after: unmuted) != nil)
+    }
 }
 
 /// A passed-through title's clock on the software path (`AudioOutput.SoundTie`): every start is scheduled
@@ -87,7 +97,33 @@ struct SoundTieTests {
         let now = CMClockGetTime(CMClockGetHostTimeClock())
         let later = CMTimeAdd(now, CMTime(value: 2, timescale: 1))
         #expect(AudioOutput.SoundTie.start(asked: later, soundLosesNothingFrom: now) == later)
-        #expect(AudioOutput.SoundTie.start(asked: now, soundLosesNothingFrom: later) == later)
         #expect(AudioOutput.SoundTie.start(asked: now, soundLosesNothingFrom: nil) == now)
+    }
+
+    @Test("A start bound by the sound leaves it the time the start takes to reach it")
+    func aBoundStartLeavesTheSoundItsReach() {
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
+        let floor = CMTimeAdd(now, CMTime(value: 2, timescale: 10))
+        #expect(AudioOutput.SoundTie.start(asked: now, soundLosesNothingFrom: floor)
+                == CMTimeAdd(floor, AudioOutput.SoundTie.reachesTheSoundWithin))
+    }
+
+    @Test("The sound's floor is read outside the output's lock: the sound takes its own locks to answer")
+    func theFloorIsReadOutsideTheLock() {
+        let output = AudioOutput(outputLatency: { 0 })
+        let underTheLock = Heard()
+        output.soundTie = AudioOutput.SoundTie(soundLosesNothingFrom: {
+            // Under the output's lock, a read of the tie from another thread waits until it is let go.
+            let read = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async { _ = output.soundTie; read.signal() }
+            if read.wait(timeout: .now() + 0.5) == .timedOut { underTheLock.add(PictureReading(film: .zero, hostTime: .zero, rate: 0, rateAgainstSound: nil)) }
+            return nil
+        }, moved: { _ in })
+        output.seekClock(to: CMTime(seconds: 5, preferredTimescale: 90_000), rate: 1)
+        output.setRate(1)
+        output.pause()
+        output.setRate(1)
+        #expect(underTheLock.readings.isEmpty, "read under the output's lock \(underTheLock.readings.count) time(s)")
+        output.stop()
     }
 }

@@ -10,7 +10,31 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added
+
+- **`end()`: the final stop, awaited.** `stop()` as a final teardown that returns once a passed-through
+  title's stream has ended on a whole burst and the carrier is given back, so what the app plays next never
+  plays into it. With passthrough never asked it is `stop()` and returns at once.
+- **`audioPassthrough` on the software host.** The engine's own picture path plays a passed-through title on
+  the same receiver's stream as the loopback route; see `audioPassthrough` in docs/api.md.
+
+### Changed
+
+- **One receiver's stream per process, for as long as the player is open.** The engine holds the 192 kHz
+  carrier from the stream's open to its close and gives it back itself; `passthroughCarrierIsHeld` is the
+  one read left to a host. Another player's open ends the first player's stream, and that player's title
+  goes to decoded sound (`.streamFailed`). A play asked during the opening's silence waits for its end on
+  both paths, and a pause asked meanwhile stands; volume 0 mutes a passed-through track as its own silence;
+  `setAudioDelay` is its lip sync at once, with no reload; a speed other than 1 reloads it decoded
+  (`.notNormalSpeed`); the software path's refusals now include `.notHDMI`, `.streamFailed` and
+  `.notNormalSpeed`.
+
+### Removed
+
+- **The passthrough lead-in and the host's carrier calls**, replaced by the stream that lives as long as the
+  player: `holdPassthroughCarrier()`, `releasePassthroughCarrier()`, `passthroughLeadIn` with
+  `PassthroughQuiet`, `passthroughHandOver` with `PassthroughHandOver`, and `passthroughLeadInMinimum`.
+  Nothing replaces them; a host awaits `end()` where it waited for the carrier to be given back.
 
 ## [7.59.0] - 2026-11-06
 

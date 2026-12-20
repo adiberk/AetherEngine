@@ -1536,11 +1536,10 @@ final class SoftwarePlaybackHost {
                     throw NSError(domain: "AetherEngineTestHook", code: -462, userInfo: [
                         NSLocalizedDescriptionKey: "audio pipeline forced to fail (TEST-ONLY)"])
                 }
-                let packets = TrackPacketQueue()
-                if let passed = passedThroughTrack(stream: aStream, isLive: isLive, into: packets) {
-                    self.passedThrough = passed
-                    self.passedThroughPackets = packets
-                    self.audioRoute = .passthrough(passed.format)
+                if let passed = passedThroughTrack(stream: aStream, isLive: isLive) {
+                    self.passedThrough = passed.track
+                    self.passedThroughPackets = passed.packets
+                    self.audioRoute = .passthrough(passed.track.format)
                     self.audioRouteTakesAtmosActivator = false
                 } else {
                     let made = try await makeAudioProducer(demuxer: dem, streamIndex: resolvedAudioIdx, isLive: isLive)

@@ -2022,9 +2022,6 @@ final class NativeAVPlayerHost {
         if avPlayer.sourceClock !== clock { avPlayer.sourceClock = clock }
     }
 
-    /// Whether the picture's timebase is watched for a passed-through film.
-    var watchesThePicture: Bool { pictureWatch.isWatching }
-
     /// The picture's timebase now, for a passed-through film.
     func pictureReading() -> PictureReading? {
         pictureWatch.reading(soundClock: avPlayer.sourceClock)
