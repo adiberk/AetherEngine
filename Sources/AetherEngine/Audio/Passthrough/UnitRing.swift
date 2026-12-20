@@ -14,7 +14,8 @@ import os
 /// that starts where the render has already been is refused as late, so the receiver never hears a
 /// burst's tail with no preamble. The writer copies outside the lock, into frames past what the render
 /// may read, and only publishes them under it, so a render never waits on a copy; nothing in a render
-/// allocates. Platform independent, so the Mac's tests hold it.
+/// allocates. Until its clock starts (`startTheClock()`) a render plays zeros and takes nothing.
+/// Platform independent, so the Mac's tests hold it.
 final class UnitRing: @unchecked Sendable {
     /// When a render's first frame is heard, after the host time its callback is given: the session's
     /// output latency, read once as the output is made.
@@ -30,6 +31,7 @@ final class UnitRing: @unchecked Sendable {
     private var anchor: (frame: Int64, heard: CMTime)?
     private var missing: Int64 = 0
     private var heard: Int64 = 0
+    private var clockRuns = false
 
     /// A ring of `seconds` of `carrier`'s frames, heard `latency` after its renders' host times.
     init(carrier: Carrier, seconds: TimeInterval, latency: CMTime) {
@@ -61,6 +63,14 @@ final class UnitRing: @unchecked Sendable {
             heard = max(heard, min(read, anchor.frame + Carrier.frames(CMTimeSubtract(now, anchor.heard))))
             return heard
         }
+    }
+
+    /// The stream's clock starts: from here a render takes frames from frame 0 and says when they are
+    /// heard. Before it (the unit's first run, stopped about 60 ms in so its clock device can be set:
+    /// `UnitOutput.start(_:timedBy:wait:clockStarts:)`), a render plays zeros and takes nothing, so no
+    /// burst is eaten or cut by a run that stops wherever it stops.
+    func startTheClock() {
+        locked { clockRuns = true }
     }
 
     /// Frames played as zeros because nothing had been written for them yet.
@@ -108,6 +118,10 @@ final class UnitRing: @unchecked Sendable {
     func render(into buffer: UnsafeMutableRawPointer, frames: Int, at hostTime: CMTime?) {
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
+        guard clockRuns else {
+            buffer.initializeMemory(as: UInt8.self, repeating: 0, count: frames * bytesPerFrame)
+            return
+        }
         if let hostTime {
             anchor = (read, CMTimeAdd(hostTime, latency))
         } else if let last = anchor {

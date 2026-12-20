@@ -20,6 +20,7 @@ final class UnitRingTests: XCTestCase {
 
     func testTheRenderPlaysTheWordsInOrderAcrossItsWrapAndZerosOnlyWhereNothingWasWritten() {
         let ring = UnitRing(carrier: carrier, seconds: 0.01, latency: .zero)
+        ring.startTheClock()
         XCTAssertEqual(ring.write(words(1000, 1), at: 0), .taken)
         XCTAssertEqual(ring.write(words(900, 2), at: 1000), .taken)
         XCTAssertEqual(render(ring, 1500, at: 0), words(1000, 1) + words(500, 2))
@@ -36,6 +37,7 @@ final class UnitRingTests: XCTestCase {
     /// A piece the stream let go late leaves a gap: zeros, never the words of an earlier lap.
     func testAGapBetweenTwoPiecesPlaysAsZeros() {
         let ring = UnitRing(carrier: carrier, seconds: 0.01, latency: .zero)
+        ring.startTheClock()
         XCTAssertEqual(ring.write(words(1920, 7), at: 0), .taken)
         _ = render(ring, 1920, at: 0)
         XCTAssertEqual(ring.write(words(100, 4), at: 2020), .taken)
@@ -44,6 +46,7 @@ final class UnitRingTests: XCTestCase {
 
     func testNothingIsTakenPastWhatTheRingHoldsAheadOfTheRender() {
         let ring = UnitRing(carrier: carrier, seconds: 0.01, latency: .zero)
+        ring.startTheClock()
         XCTAssertEqual(ring.write(words(1900, 1), at: 0), .taken)
         XCTAssertEqual(ring.write(words(100, 2), at: 1900), .full, "past the capacity: refused whole")
         _ = render(ring, 100, at: 0)
@@ -54,6 +57,7 @@ final class UnitRingTests: XCTestCase {
     /// latency place its first frame.
     func testTheClockIsTheRendersHostTimeAndTheLatency() throws {
         let ring = UnitRing(carrier: carrier, seconds: 0.01, latency: CMTime(seconds: 0.08, preferredTimescale: 1000))
+        ring.startTheClock()
         XCTAssertNil(ring.hostTime(atFrame: 0))
         XCTAssertNil(ring.frame(atHostTime: .zero))
         _ = render(ring, 960, at: 10)
@@ -79,6 +83,7 @@ final class UnitRingTests: XCTestCase {
     /// middle, so no burst's tail plays after zeros.
     func testAPieceTheRenderHasPassedIsRefusedWholeAsLate() {
         let ring = UnitRing(carrier: carrier, seconds: 0.01, latency: .zero)
+        ring.startTheClock()
         XCTAssertEqual(ring.write(words(100, 1), at: 0), .taken)
         _ = render(ring, 300, at: 0)
         XCTAssertEqual(ring.write(words(100, 2), at: 250), .late)
@@ -91,6 +96,7 @@ final class UnitRingTests: XCTestCase {
     /// latency, never past what it took, never back, and still while no render comes.
     func testThePlayedFrameIsTheFrameHeard() {
         let ring = UnitRing(carrier: carrier, seconds: 0.01, latency: CMTime(seconds: 0.005, preferredTimescale: 1000))
+        ring.startTheClock()
         XCTAssertEqual(ring.heardFrame(at: CMTime(seconds: 10, preferredTimescale: 1000)), 0)
         _ = render(ring, 1920, at: 10)
         XCTAssertEqual(ring.heardFrame(at: CMTime(seconds: 10.004, preferredTimescale: 1000)), 0, "inside the latency: nothing heard")
@@ -103,10 +109,28 @@ final class UnitRingTests: XCTestCase {
     /// the clock never steps back.
     func testARenderWithNoHostTimeGoesOnFromTheLastOnesPlace() throws {
         let ring = UnitRing(carrier: carrier, seconds: 0.01, latency: .zero)
+        ring.startTheClock()
         _ = render(ring, 960, at: 10)
         var out = Data(count: 960 * carrier.bytesPerFrame)
         out.withUnsafeMutableBytes { ring.render(into: $0.baseAddress!, frames: 960, at: nil) }
         let heard = try XCTUnwrap(ring.hostTime(atFrame: 960))
         XCTAssertEqual(CMTimeGetSeconds(heard), 10.005, accuracy: 1e-9)
+    }
+
+    /// Before its clock starts (the output unit's first run, stopped about 60 ms in so its clock device
+    /// can be set), a render plays zeros and takes nothing: no frame read, no clock, nothing counted
+    /// missing, so the first burst is still whole, from its first frame, once the clock starts.
+    func testBeforeTheClockStartsARenderPlaysZerosAndTakesNothing() {
+        let ring = UnitRing(carrier: carrier, seconds: 0.05, latency: .zero)
+        XCTAssertEqual(ring.write(words(3840, 5), at: 0), .taken)
+        XCTAssertEqual(render(ring, 1000, at: 0), words(1000, 0))
+        XCTAssertEqual(render(ring, 1000, at: 0.005), words(1000, 0))
+        XCTAssertNil(ring.frame(atHostTime: CMTime(seconds: 1, preferredTimescale: 1000)))
+        XCTAssertEqual(ring.heardFrame(at: CMTime(seconds: 1, preferredTimescale: 1000)), 0)
+        XCTAssertEqual(ring.framesMissing, 0)
+        XCTAssertEqual(ring.write(words(3840, 6), at: 3840), .taken, "nothing late: the clock hasn't moved")
+        ring.startTheClock()
+        XCTAssertEqual(render(ring, 3840, at: 1), words(3840, 5), "the first burst whole")
+        XCTAssertEqual(ring.frame(atHostTime: CMTime(seconds: 1, preferredTimescale: 1000)), 0)
     }
 }

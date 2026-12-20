@@ -2,6 +2,14 @@ import Foundation
 import AudioToolbox
 import CoreMedia
 
+/// What `UnitOutput` starts: the system's output unit on a device (`SystemUnit`), a recorder in the tests.
+protocol StartingUnit {
+    func start() -> OSStatus
+    func stop() -> OSStatus
+    /// The unit timed by the output device whose UID is `uid` (`UnitOutput.clockDeviceProperty`).
+    func timeBy(device uid: CFString) -> OSStatus
+}
+
 /// The stream's output for a carrier the renderer can't carry untouched (`Carrier.Output.outputUnit`):
 /// the system's output unit (Remote IO on a device) fed straight from a ring (`UnitRing`), with nothing
 /// handed to an `AVSampleBufferAudioRenderer`. The renderer plays through an audio queue that runs a
@@ -16,6 +24,12 @@ import CoreMedia
 /// play the words as noise, so every piece is refused with the formats read and the stream fails, which
 /// moves the title to decoded sound.
 ///
+/// It starts timed by the route's output device, not Apple's time-sync clock: started, stopped about
+/// 60 ms in, its undocumented clock device set, started again (`start(_:timedBy:wait:clockStarts:)`),
+/// the first run playing zeros outside the stream's clock. With the session in its default mode (the
+/// carrier's ask, `Carrier.runsInDefaultMode`), that is what locked TrueHD on eight channels on a
+/// Samsung HW-Q990F at the first play after a restart (upstream issue 1302, 2026-12-20).
+///
 /// Its clock is its renders': each says the host time its first frame is heard at, so frames map to host
 /// time both ways from the last one, the frame counted as played is the one heard now (so a close
 /// drains the unit's buffer and the output's latency before the unit is disposed), and the picture
@@ -24,21 +38,58 @@ import CoreMedia
 ///
 /// Never heard: no receiver has played anything from this output yet.
 final class UnitOutput: ReceiverOutput, @unchecked Sendable {
+    /// Remote IO's media clock device, undocumented: not in the public headers through the tvOS 27.3 SDK
+    /// (`kAudioOutputUnitProperty_*` stop at 2016). Write only, 8 bytes, a `CFString`: the UID of the
+    /// device the output is timed by, and only the route's output UID was taken. An upstream reporter
+    /// found it in another player's system log, set just after that player's first stop, with the
+    /// system's audio server moving off Apple's time-sync clock onto the HDMI device's 7 µs later
+    /// (AetherEngine issue 1302, 2026-12-19). A later tvOS may drop it: a refusal changes nothing else.
+    static let clockDeviceProperty: AudioUnitPropertyID = 2024
+    /// How long the unit's first run plays before it is stopped and its clock device set: the order that
+    /// locked where the clock device alone, set on the running unit, did not (upstream's `f0937d44`).
+    static let firstRun: TimeInterval = 0.060
     /// How much the ring holds ahead of the unit: more than the stream's lead and a piece.
     static let ringSeconds: TimeInterval = 0.5
+
+    /// Starts `unit` timed by the route's output `device`: started, stopped `firstRun` in, the clock
+    /// device set, the stream's clock started (`clockStarts`: the ring takes nothing before it, so the
+    /// first run eats and cuts no burst), started again. Every start of the unit goes this way: it is
+    /// started in no other place. A unit that won't start is answered as it is, with nothing else done.
+    static func start(_ unit: some StartingUnit, timedBy device: CFString?, wait: (TimeInterval) -> Void,
+                      clockStarts: () -> Void) -> OSStatus {
+        let first = unit.start()
+        guard first == noErr else { return first }
+        wait(firstRun)
+        let stopped = unit.stop()
+        if stopped != noErr { EngineLog.emit("[Passthrough] output unit's first run would not stop (\(stopped))", category: .engine) }
+        if let device {
+            let status = unit.timeBy(device: device)
+            EngineLog.emit(status == noErr ? "[Passthrough] output unit timed by the route's output device"
+                                           : "[Passthrough] output unit's clock device refused (\(status)): it plays on the system's clock",
+                           category: .engine)
+        } else {
+            EngineLog.emit("[Passthrough] output unit's clock device not set: no output in the route", category: .engine)
+        }
+        clockStarts()
+        return unit.start()
+    }
 
     let outputClock: CMClock
     private let carrier: Carrier
     private let ring: UnitRing
+    /// The route's output device the unit is timed by, kept while the unit may hold it.
+    private let clockDevice: CFString?
     private let lock = NSLock()
     // Guarded by `lock`.
     private var unit: AudioUnit?
     private var failure: String?
 
-    /// An output unit for `carrier`, its frames heard `latency` after each render's host time (the
-    /// session's output latency, read by the maker so nothing here waits on the audio server).
-    init(carrier: Carrier, latency: TimeInterval) {
+    /// An output unit for `carrier`, its frames heard `latency` after each render's host time and the
+    /// unit timed by `clockDevice` (the session's output latency and its route's first output's UID,
+    /// read by the maker so nothing here waits on the audio server).
+    init(carrier: Carrier, latency: TimeInterval, clockDevice: String?) {
         self.carrier = carrier
+        self.clockDevice = clockDevice as CFString?
         ring = UnitRing(carrier: carrier, seconds: Self.ringSeconds, latency: CMTime(seconds: latency, preferredTimescale: 1_000_000))
         outputClock = AudioOutputClock.make()
         do {
@@ -72,7 +123,8 @@ final class UnitOutput: ReceiverOutput, @unchecked Sendable {
     func start() {
         lock.withLock {
             guard let unit, failure == nil else { return }
-            let status = AudioOutputUnitStart(unit)
+            let status = Self.start(SystemUnit(unit: unit), timedBy: clockDevice, wait: { Thread.sleep(forTimeInterval: $0) },
+                                    clockStarts: { ring.startTheClock() })
             if status != noErr { failure = "the output unit would not start (\(status))" }
             EngineLog.emit("[Passthrough] output unit \(status == noErr ? "started" : "would not start (\(status))"): "
                            + "\(carrier.channels) ch at \(Carrier.rate) Hz", category: .engine)
@@ -91,6 +143,17 @@ final class UnitOutput: ReceiverOutput, @unchecked Sendable {
     }
 
     // MARK: - The unit
+
+    private struct SystemUnit: StartingUnit {
+        let unit: AudioUnit
+        func start() -> OSStatus { AudioOutputUnitStart(unit) }
+        func stop() -> OSStatus { AudioOutputUnitStop(unit) }
+        func timeBy(device uid: CFString) -> OSStatus {
+            var value: CFString? = uid
+            return AudioUnitSetProperty(unit, UnitOutput.clockDeviceProperty, kAudioUnitScope_Input, 0, &value,
+                                        UInt32(MemoryLayout<CFString?>.size))
+        }
+    }
 
     private struct Refused: Error, CustomStringConvertible {
         let description: String

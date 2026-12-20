@@ -179,16 +179,18 @@ final class ReceiverLine: @unchecked Sendable {
     }
 
     /// The output that plays `carrier`'s words untouched on a device (`Carrier.output`): the one place
-    /// a shape's output is chosen. The output unit's latency is read here, off any lock.
+    /// a shape's output is chosen. The output unit's latency and the route's output device it is timed
+    /// by are read here, off any lock.
     static func output(for carrier: Carrier) -> any ReceiverOutput {
         switch carrier.output {
         case .renderer:
             return RendererOutput()
         case .outputUnit:
             #if os(iOS) || os(tvOS)
-            return UnitOutput(carrier: carrier, latency: AVAudioSession.sharedInstance().outputLatency)
+            let session = AVAudioSession.sharedInstance()
+            return UnitOutput(carrier: carrier, latency: session.outputLatency, clockDevice: session.currentRoute.outputs.first?.uid)
             #else
-            return UnitOutput(carrier: carrier, latency: 0)
+            return UnitOutput(carrier: carrier, latency: 0, clockDevice: nil)
             #endif
         }
     }
