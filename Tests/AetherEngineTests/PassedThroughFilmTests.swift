@@ -19,7 +19,15 @@ struct PassedThroughFilmTests {
         private var closesHeld = false
         private var closesWaiting: [CheckedContinuation<Void, Never>] = []
 
+        private var _opensFromRest = true
+
         var words: [String] { lock.withLock { _words } }
+        /// What `opensFromRest` reads: true with nothing open, false once an open is said, true again from a
+        /// close, as the line reads it; a test may set it.
+        var opensFromRest: Bool {
+            get { lock.withLock { _opensFromRest } }
+            set { lock.withLock { _opensFromRest = newValue } }
+        }
         var opensWaiting: Int { lock.withLock { answers.count } }
         private func say(_ word: String) { lock.withLock { _words.append(word) } }
 
@@ -28,6 +36,7 @@ struct PassedThroughFilmTests {
                   answer: @escaping @Sendable (StreamVerdict) -> Void) {
             say("open")
             lock.withLock {
+                _opensFromRest = false
                 _heard = heard
                 answers.append(answer)
             }
@@ -62,6 +71,7 @@ struct PassedThroughFilmTests {
         }
         func close() -> Task<Void, Never> {
             say("close")
+            lock.withLock { _opensFromRest = true }
             return Task {
                 await withCheckedContinuation { (ended: CheckedContinuation<Void, Never>) in
                     let waits = lock.withLock { () -> Bool in

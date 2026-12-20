@@ -102,6 +102,10 @@ final class PassedThroughFilm {
     /// starts no sooner); nil with no stream open. Read on any thread.
     nonisolated var soundLosesNothingFrom: CMTime? { sound.losesNothingFrom }
 
+    /// Whether a title passed through now would open its stream from rest, behind the receiver's reset,
+    /// rather than go on in the stream open (`PassedThroughSound.opensFromRest`).
+    var opensFromRest: Bool { sound.opensFromRest }
+
     // MARK: - What the host reports
 
     /// A title whose track is passed through (`asked` the formats the host confirmed) is loading: the

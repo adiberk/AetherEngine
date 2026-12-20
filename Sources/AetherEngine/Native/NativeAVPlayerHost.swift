@@ -377,6 +377,10 @@ final class NativeAVPlayerHost {
     private static var nextSessionID: Int = 0
     private(set) var sessionID: Int = 0
 
+    /// Counts the hosts made in the process, so the log tells a new host (and its AVPlayer) from a kept one.
+    private static var made = 0
+    let number: Int
+
     /// AE#446 round 4: which item this host currently holds. Bumped by every `load`/`swapItem`, so a
     /// caller that latches something about the item can tell when the item under it changed.
     var itemGeneration: Int { sessionID }
@@ -421,6 +425,8 @@ final class NativeAVPlayerHost {
          diagnosticRead: @escaping AVPlayerItemDiagnostics.Read = ItemDiagnosticSnapshot.read) {
         self.diagnosticPool = diagnosticPool
         self.diagnosticRead = diagnosticRead
+        Self.made += 1
+        number = Self.made
         let player = AVPlayer()
         // Keep automaticallyWaitsToMinimizeStalling at default true: false caused permanent startup stall on 4K HEVC (rate dropped to 0 after asset.load and never resumed).
         self.avPlayer = player

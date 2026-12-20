@@ -191,6 +191,31 @@ final class ReceiverSoundTests: XCTestCase {
         await close(sound)
     }
 
+    /// An open said now opens from rest unless the player's own stream is open with no close said since
+    /// its open: another player's stream, or a close said and not yet run, opens from rest; off HDMI no
+    /// reset runs, so nothing opens from rest.
+    func testAnOpenOpensFromRestUnlessItsOwnStreamGoesOn() async {
+        let (kept, log) = (kept, session.log)
+        let line = ReceiverLine(carrier: carrier, reset: reset,
+                                makeOutput: { log.add("output"); return kept.make(log) },
+                                makeTicks: { kept.ticksForNewest() })
+        let first = ReceiverSound(line: line), second = ReceiverSound(line: line)
+        XCTAssertTrue(first.opensFromRest, "nothing open")
+        _ = await open(first, Self.dolbyPlus)
+        XCTAssertFalse(first.opensFromRest, "its own stream goes on")
+        XCTAssertTrue(second.opensFromRest, "another player's stream ends first")
+        first.hold()
+        _ = await open(first, Self.dolbyPlus, source: ClipSource())
+        XCTAssertFalse(first.opensFromRest, "the stream went on into the next title")
+        guard let output = kept.outputs.last else { return XCTFail("no output") }
+        let closing = first.close()
+        XCTAssertTrue(first.opensFromRest, "a close said since its open, its turn not yet run")
+        playOut(output)
+        await closing.value
+        session.leavesByHDMI = false
+        XCTAssertFalse(first.opensFromRest, "off HDMI no reset runs")
+    }
+
     // MARK: - One word at a time
 
     /// The player goes while the reset runs: no stream opens behind it and the carrier is never asked;

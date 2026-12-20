@@ -33,6 +33,38 @@ extension AetherEngine {
         host.passedThroughFilm = passedThroughFilm ?? makePassedThroughFilm()
     }
 
+    /// A native load whose passed-through track will open the receiver's stream from rest, behind its
+    /// reset, on an engine the last session left as it was (no final stop between), starts as a load
+    /// after a final stop does, before that reset: criteria carried over from the last session go back to
+    /// the panel's default and are written again, and a native host kept from it is let go, so this load
+    /// makes its own. Heard on the owner's bar (2026-12-20): every start after a final stop was clean,
+    /// and every reload that skipped its mode write as unchanged on a kept host was static; which of the
+    /// two clears it is not known, so both. A title not passed through, or whose stream goes on (the next
+    /// episode, a seek, a pause), changes nothing.
+    func startFreshForTheReceiver(_ session: HLSVideoEngine, generation: UInt64) async throws {
+        guard session.passedThroughTrack != nil,
+              passedThroughFilm?.opensFromRest ?? CarrierHold.shared.leavesByHDMI else { return }
+        if displayCriteria.holdsCarriedCriteria {
+            if SharedOutputCoordinator.shared.othersActive(besides: ObjectIdentifier(self)) {
+                EngineLog.emit("[Passthrough] a fresh start for the receiver's stream: another player holds the panel's mode, "
+                               + "so it is not written again", category: .engine)
+            } else {
+                EngineLog.emit("[Passthrough] a fresh start for the receiver's stream: the mode carried over goes back "
+                               + "to the default and is written again", category: .engine)
+                await displayCriteria.writeAgainFromDefault(isCurrent: { self.loadGeneration == generation })
+                try checkLoadCurrent(generation)
+            }
+        }
+        if let kept = nativeHost {
+            kept.tearDown()
+            nativeHost = nil
+            currentAVPlayer = nil
+            pendingInPlaceItemHandover = false
+            EngineLog.emit("[Passthrough] a fresh start for the receiver's stream: native host \(kept.number), kept from the last "
+                           + "session, is let go", category: .engine)
+        }
+    }
+
     /// The next title in this player is loading: the stream holds in silence through it.
     func passedThroughFilmNextTitle() {
         passedThroughFilm?.nextTitle()

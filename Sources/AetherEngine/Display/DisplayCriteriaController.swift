@@ -30,6 +30,17 @@ final class DisplayCriteriaController {
     /// which on unobservable-DV panels otherwise burns the full ~3s waitForSwitch cap on every channel change.
     private var lastApplied: AppliedCriteria?
 
+    /// The last write's arguments, which `writeAgainFromDefault` writes once more.
+    private var lastWrite: (format: VideoFormat, frameRate: Double?, codecTag: FourCharCode?, omitColorExtensions: Bool)?
+
+    /// The criteria in force were written for a session that has ended (`carryOver`), and no write since.
+    private var carried = false
+
+    /// Whether the panel holds criteria this controller wrote for a session that has ended: the load
+    /// after it skipped its own write as unchanged, or made none (a rebuild), so the HDMI link was not
+    /// set up again for it.
+    var holdsCarriedCriteria: Bool { didApply && carried }
+
     /// Has this display demonstrably engaged HDR (headroom observed above 1.0, or an HDR master accepted)?
     ///
     /// Never cleared by `reset()` or by a switch that ends at headroom 1.0. The headroom collapses while
@@ -913,6 +924,8 @@ final class DisplayCriteriaController {
         didApply = true
         lastCriteriaWasHDR = isHDR
         lastApplied = target
+        lastWrite = (format, frameRate, codecTag, omitColorExtensions)
+        carried = false
 
         EngineLog.emit(
             "[DisplayCriteria] SET: format=\(format) codec=\(fourccString(codecType)) "
@@ -927,6 +940,53 @@ final class DisplayCriteriaController {
         return .applied
         #endif
     }
+
+    /// The session the criteria were written for has ended and they stay for the next load (a load seam
+    /// that keeps them, #128 follow-up).
+    func carryOver() {
+        carried = didApply
+    }
+
+    /// The fresh start of a load that will open the receiver's stream from rest on criteria carried over
+    /// (`AetherEngine.startFreshForTheReceiver`), done as a final stop and a first load do it: the criteria
+    /// go back to the panel's default (`RESET`), its switch there is waited for, and the same criteria are
+    /// written again (`SET`) and their switch waited for, so the HDMI link is set up for this load.
+    func writeAgainFromDefault(isCurrent: () -> Bool) async {
+        #if os(tvOS)
+        guard holdsCarriedCriteria, let again = lastWrite, let window = resolveWindow() else { return }
+        let manager = window.avDisplayManager
+        observation.arm()
+        let before = observation.snapshot()
+        reset()
+        let entry = DispatchTime.now()
+        var started = false
+        while !Self.isBudgetSpent(elapsedMs: Self.elapsedMs(since: entry), budgetMs: Self.defaultModeStartMs) {
+            if observation.hasNewStart(since: before) || manager.isDisplayModeSwitchInProgress {
+                started = true
+                break
+            }
+            guard await Self.gateTick(milliseconds: 10, isCurrent: isCurrent) else { return }
+        }
+        if started {
+            while !observation.hasNewEnd(since: before), manager.isDisplayModeSwitchInProgress,
+                  !Self.isBudgetSpent(elapsedMs: Self.elapsedMs(since: entry), budgetMs: Self.defaultModeEndMs) {
+                guard await Self.gateTick(milliseconds: 50, isCurrent: isCurrent) else { return }
+            }
+        }
+        EngineLog.emit("[DisplayCriteria] at the default mode again: "
+                       + (started ? "its switch took \(Self.elapsedMs(since: entry)) ms" : "no switch seen in \(Self.defaultModeStartMs) ms"),
+                       category: .engine)
+        guard isCurrent() else { return }
+        if case .willSwitch = apply(format: again.format, frameRate: again.frameRate, codecTag: again.codecTag,
+                                    omitColorExtensions: again.omitColorExtensions) {
+            await waitForSwitch(consumesRecord: false, isCurrent: isCurrent)
+        }
+        #endif
+    }
+
+    /// How long a fresh start waits for the panel's switch to its default mode to begin, and to be over.
+    static let defaultModeStartMs = 1_500
+    static let defaultModeEndMs = 5_000
 
     /// Arm the mode-switch observation for a write this controller does not make.
     ///
@@ -1415,6 +1475,7 @@ final class DisplayCriteriaController {
     func reset() {
         #if os(tvOS)
         guard didApply else { return }
+        carried = false
         guard let window = resolveWindow() else {
             didApply = false
             lastApplied = nil

@@ -52,6 +52,10 @@ protocol PassedThroughSound: AnyObject, Sendable {
     /// The player goes: the stream ends on a whole burst (at once past `closeWithin`), then the carrier
     /// is given back; the turn, for whoever must wait for it to end.
     @discardableResult func close() -> Task<Void, Never>
+    /// Whether an open said now would open from rest behind the receiver's reset, as the open's own turn
+    /// decides it: no stream of this player's open (or a close said since its last open) and the sound
+    /// leaving by HDMI. False while its own stream goes on into the next open.
+    var opensFromRest: Bool { get }
 }
 
 /// What a host hears from a passed-through title's sound.
@@ -100,6 +104,7 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
     var counted: ReceiverStream.Counters? { line.stream(of: caller)?.counted }
     func outputChanged() { line.outputChanged(caller: caller) }
     func close() -> Task<Void, Never> { line.close(caller: caller) }
+    var opensFromRest: Bool { line.opensFromRest(caller: caller) }
 }
 
 /// The process's one receiver line: the one owner of everything the receiver hears from us, in one
@@ -124,6 +129,8 @@ final class ReceiverLine: @unchecked Sendable {
         /// Counts the streams opened, so a late word from a closed one is let go.
         let number: Int
         let caller: Int
+        /// The caller's last open this stream carries (numbered as said), against which a close said since is told.
+        var openSaid: Int
         var silence: SilentFrames.Silence
         var heard: @Sendable (ReceiverSoundHeard) -> Void
     }
@@ -190,6 +197,17 @@ final class ReceiverLine: @unchecked Sendable {
     /// The stream open now if it is `caller`'s.
     func stream(of caller: Int) -> ReceiverStream? {
         lock.withLock { opened?.caller == caller ? opened?.stream : nil }
+    }
+
+    /// Whether an open `caller` said now would open from rest behind the reset, read as its turn
+    /// (`opening`) will decide it: unless a stream of the caller's own is open with no close said since its
+    /// last open, it opens from rest, and the reset runs while the sound leaves by HDMI.
+    func opensFromRest(caller: Int) -> Bool {
+        let goesOn = lock.withLock { () -> Bool in
+            guard let opened, opened.caller == caller else { return false }
+            return (closedThrough[caller] ?? 0) < opened.openSaid
+        }
+        return !goesOn && carrier.leavesByHDMI
     }
 
     func run(film: CMTime, atHostTime hostTime: CMTime, caller: Int) {
@@ -276,7 +294,7 @@ final class ReceiverLine: @unchecked Sendable {
                     stopAndGiveBack(current, "the carrier was refused for the next track")
                     return .decodes(why)
                 }
-                goOn(current, into: silence, source: source, heard: heard)
+                goOn(current, into: silence, source: source, heard: heard, said: number)
                 EngineLog.emit("[Passthrough] the stream goes on into the next \(format.rawValue) track", category: .engine)
                 return sent
             }
@@ -295,7 +313,7 @@ final class ReceiverLine: @unchecked Sendable {
             giveBackCarrier("the carrier was refused")
             return .decodes(why)
         }
-        openStream(silence, source: source, heard: heard, caller: caller)
+        openStream(silence, source: source, heard: heard, caller: caller, said: number)
         return sent
     }
 
@@ -331,8 +349,9 @@ final class ReceiverLine: @unchecked Sendable {
     /// The caller's next track on its open stream. Who hears is swapped before the stream is told, so
     /// the new track's opening is told to the new title's listener, never the last one's.
     private func goOn(_ current: Opened, into silence: SilentFrames.Silence, source: any TrackSource,
-                      heard: @escaping @Sendable (ReceiverSoundHeard) -> Void) {
+                      heard: @escaping @Sendable (ReceiverSoundHeard) -> Void, said: Int) {
         lock.withLock {
+            opened?.openSaid = said
             opened?.silence = silence
             opened?.heard = heard
         }
@@ -344,7 +363,7 @@ final class ReceiverLine: @unchecked Sendable {
     }
 
     private func openStream(_ silence: SilentFrames.Silence, source: any TrackSource,
-                            heard: @escaping @Sendable (ReceiverSoundHeard) -> Void, caller: Int) {
+                            heard: @escaping @Sendable (ReceiverSoundHeard) -> Void, caller: Int, said: Int) {
         let (number, muted) = lock.withLock { () -> (Int, Bool) in
             streamsOpened += 1
             return (streamsOpened, self.muted.contains(caller))
@@ -352,7 +371,7 @@ final class ReceiverLine: @unchecked Sendable {
         let stream = ReceiverStream(silence: silence, source: source, opening: OpeningSilence.fromCold, output: makeOutput(), ticks: makeTicks(),
                                     events: events) { [weak self] event in self?.streamSaid(event, number: number) }
         if muted { stream.mute(true) }
-        lock.withLock { opened = Opened(stream: stream, number: number, caller: caller, silence: silence, heard: heard) }
+        lock.withLock { opened = Opened(stream: stream, number: number, caller: caller, openSaid: said, silence: silence, heard: heard) }
         stream.start()
     }
 

@@ -333,6 +333,7 @@ extension AetherEngine {
         #else
         let host = NativeAVPlayerHost()
         #endif
+        EngineLog.emit("[AetherEngine] native host \(host.number) made", category: .engine)
         host.pictureInPictureActive = pictureInPictureActive
         host.onVideoPresentationRecovery = { [weak self, weak host] action, position in
             guard let self, let host, self.nativeHost === host,
@@ -1441,6 +1442,8 @@ extension AetherEngine {
             }
         }
 
+        // A passed-through title opening the receiver's stream from rest starts as a first load does.
+        try await startFreshForTheReceiver(session, generation: generation)
         // Reuse the existing host across native->native reloads (issue #15): a fresh AVPlayer breaks AVKit's MediaRemote re-registration ("Code=14 client callback"), blanking the Control Center widget. stopInternal kept the host alive (keepNativeHost).
         let host: NativeAVPlayerHost
         if let existing = nativeHost {

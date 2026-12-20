@@ -8819,6 +8819,8 @@ public final class AetherEngine: ObservableObject {
 
         if resetDisplayCriteria {
             resetDisplayCriteriaRespectingOthers()
+        } else {
+            displayCriteria.carryOver()
         }
         playbackBackend = .none
         activeVideoDecoder = nil
