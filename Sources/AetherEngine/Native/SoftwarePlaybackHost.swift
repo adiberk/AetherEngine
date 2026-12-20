@@ -307,6 +307,14 @@ final class SoftwarePlaybackHost {
     var audioPassthrough: AudioPassthrough?
     /// Why a track asked to pass through was decoded instead.
     var audioPassthroughRefusal: AudioPassthroughRefusal?
+    /// The film a passed-through title's sound is driven by (the engine's, one for the player's life),
+    /// set before `load`; nil, nothing is passed through. This host reports what its picture does to it
+    /// and carries out its orders through the engine.
+    weak var passedThroughFilm: PassedThroughFilm?
+    /// This session's passed-through track, when its sound goes to the receiver's stream.
+    private(set) var passedThrough: PassedThroughTrack?
+    /// Where the demux loop hands a passed-through track's packets (the stream reads them there).
+    private var passedThroughPackets: TrackPacketQueue?
 
     /// AE#923: the host's audio shaping. Active shaping keeps the track on the PCM decode, past both
     /// Atmos routes, and the decoder carries it. Set before the decoder opens.
@@ -1526,13 +1534,21 @@ final class SoftwarePlaybackHost {
                     throw NSError(domain: "AetherEngineTestHook", code: -462, userInfo: [
                         NSLocalizedDescriptionKey: "audio pipeline forced to fail (TEST-ONLY)"])
                 }
-                let made = try await makeAudioProducer(demuxer: dem, streamIndex: resolvedAudioIdx, isLive: isLive)
-                // A stop() can land on the suspension above, as on the ones below.
-                guard !stopRequested else { made.producer.close(); return }
-                self.audioDecoder = made.producer
-                self.audioShapingApplied = audioShaping.isActive && made.route == .pcm
-                self.audioRoute = made.route
-                self.audioRouteTakesAtmosActivator = made.route.takesAtmosOutputActivator
+                let packets = TrackPacketQueue()
+                if let passed = passedThroughTrack(stream: aStream, isLive: isLive, into: packets) {
+                    self.passedThrough = passed
+                    self.passedThroughPackets = packets
+                    self.audioRoute = .passthrough(passed.format)
+                    self.audioRouteTakesAtmosActivator = false
+                } else {
+                    let made = try await makeAudioProducer(demuxer: dem, streamIndex: resolvedAudioIdx, isLive: isLive)
+                    // A stop() can land on the suspension above, as on the ones below.
+                    guard !stopRequested else { made.producer.close(); return }
+                    self.audioDecoder = made.producer
+                    self.audioShapingApplied = audioShaping.isActive && made.route == .pcm
+                    self.audioRoute = made.route
+                    self.audioRouteTakesAtmosActivator = made.route.takesAtmosOutputActivator
+                }
                 self.audioStreamIndex = resolvedAudioIdx
                 let atb = aStream.pointee.time_base
                 self.audioTimeBaseSeconds = atb.den > 0 ? Double(atb.num) / Double(atb.den) : 0
@@ -1548,7 +1564,7 @@ final class SoftwarePlaybackHost {
         // stream present but unusable (no codecpar) classifies as the drop it is rather than as a
         // source without audio.
         self.audioDelivery = Self.audioDelivery(resolvedAudioIndex: resolvedAudioIdx,
-                                                decoderOpened: self.audioDecoder != nil,
+                                                decoderOpened: self.audioDecoder != nil || self.passedThrough != nil,
                                                 sourceCarriesAudio: dem.firstAudioStreamIndexByType >= 0,
                                                 route: self.audioRoute)
         // #112 rework: capture embedded subtitle stream indices + time bases for the demux
@@ -1572,6 +1588,7 @@ final class SoftwarePlaybackHost {
         renderer.setTimeline(audioOutput.timeline)   // AE#395
         self.audioOutput?.volume = volume
         self.audioOutput?.setPresentationOffset(seconds: audioDelaySeconds)   // AE#464
+        tellFilm(audioOutput)
         // The clock waits until frames from its position on are queued, then starts a little ahead
         // (`AudioOutput.videoPrerollSatisfied`, #774, #800). A live stream off the FEL path starts at
         // once, and so does a session playing audio only in the background, which feeds the renderer
@@ -1749,10 +1766,38 @@ final class SoftwarePlaybackHost {
         await wait()
     }
 
+    // MARK: - A passed-through title's sound
+
+    /// Tells the film what this session's sound is, once its clock exists: a passed-through track opens
+    /// the receiver's stream beside the load, and the clock is tied to it (`AudioOutput.SoundTie`); a
+    /// decoded one ends a stream the last title left open.
+    private func tellFilm(_ output: AudioOutput) {
+        guard let film = passedThroughFilm else { return }
+        guard let passed = passedThrough, let asked = audioPassthrough else { return film.loadDecoded() }
+        output.soundTie = AudioOutput.SoundTie(
+            soundLosesNothingFrom: { [weak film] in film?.soundLosesNothingFrom },
+            moved: { [weak film] reading in
+                DispatchQueue.main.async { MainActor.assumeIsolated { film?.pictureMoved(reading) } }
+            })
+        film.setLipSync(CMTime(seconds: audioDelaySeconds, preferredTimescale: 48_000))
+        film.load(passed, asked: asked)
+    }
+
+    /// The picture now, for a passed-through title's sound; nil with no clock.
+    func pictureReading() -> PictureReading? {
+        audioOutput?.pictureReading(soundClock: passedThroughFilm?.pictureClock)
+    }
+
     // MARK: - Transport
 
     func play() {
         guard !stopRequested, failure == nil else { return }
+        // A passed-through title's play waits for the opening's silence (or for the last title's stream
+        // to end): the picture stands at its first frame meanwhile, and the film orders the play.
+        if let film = passedThroughFilm, !film.playAsked() {
+            stopTransport()
+            return
+        }
         renderer.recoverAfterSuspensionIfNeeded()
         audioOutput?.setPlaybackEnabled(true)
         // Resume after pause(): gate on clockArmed, not demuxLoopStarted. A rate change on the
@@ -1895,6 +1940,12 @@ final class SoftwarePlaybackHost {
     }
 
     func pause() {
+        passedThroughFilm?.pauseAsked()
+        stopTransport()
+    }
+
+    /// A pause's transport: the clock stopped and latched, the first frame presented if none was.
+    private func stopTransport() {
         // Latch even before arming: stale decoder and rebuffer work cannot restart the clock
         // after this pause while the host publishes its transport state.
         audioOutput?.setPlaybackEnabled(false)
@@ -2349,6 +2400,7 @@ final class SoftwarePlaybackHost {
         }
         lastRate = newRate
         rate = newRate
+        if passedThrough != nil { passedThroughFilm?.rateAsked(newRate) }
         // Same rule as play(): never rate-change the un-anchored synchronizer. A host setRate
         // right after load(), before the demux/feeder loop armed the clock, wedged the
         // delayed-rate-change machinery and froze live sessions on the first frame; the arming
@@ -2457,6 +2509,7 @@ final class SoftwarePlaybackHost {
         #endif
         videoDecoder.flush()
         audioDecoder?.flush()
+        passedThroughPackets?.clear()
         // Hold the last frame through the seek (don't blank the display) so the viewer sees the previous
         // frame until the post-seek frame decodes, instead of a black flash (issue #90). Stop/teardown and
         // background-return still clear via the default.
@@ -2843,12 +2896,16 @@ final class SoftwarePlaybackHost {
         liveEdgeLock.unlock()
 
         if let aOut = audioOutput {
+            // The film hears this host no more: the engine says what a stop means to the sound.
+            aOut.soundTie = nil
             aOut.stop()
             aOut.detachVideoLayer(renderer.displayLayer)
         }
         audioOutput = nil
         audioDecoder?.close()
         audioDecoder = nil
+        passedThrough = nil
+        passedThroughPackets = nil
         videoDecoder.close()
         renderer.flush()
         demuxer?.close()
@@ -2862,7 +2919,10 @@ final class SoftwarePlaybackHost {
 
     /// #660: held here, not only on the output, because the engine sets it before `load()` builds one.
     var volume: Float = 1.0 {
-        didSet { audioOutput?.volume = volume }
+        didSet {
+            audioOutput?.volume = volume
+            if passedThrough != nil { passedThroughFilm?.muted(volume == 0) }
+        }
     }
 
     // MARK: - Demux loop
@@ -2875,6 +2935,7 @@ final class SoftwarePlaybackHost {
         let aDec = audioDecoder
         let aOut = audioOutput
         let aIdx = audioStreamIndex
+        let passedPackets = passedThroughPackets
         let rndr = renderer
         let condition = demuxCondition
         let initialClock = initialClockTime
@@ -3121,6 +3182,7 @@ final class SoftwarePlaybackHost {
                 audioDecoder: aDec,
                 audioOutput: aOut,
                 audioStreamIndex: aIdx,
+                passedThroughPackets: passedPackets,
                 renderer: rndr,
                 condition: condition,
                 initialClockTime: initialClock,
@@ -3836,6 +3898,7 @@ final class SoftwarePlaybackHost {
         audioDecoder: (any SoftwareAudioProducing)?,
         audioOutput: AudioOutput?,
         audioStreamIndex: Int32,
+        passedThroughPackets: TrackPacketQueue?,
         renderer: SampleBufferRenderer,
         condition: NSCondition,
         initialClockTime: CMTime,
@@ -3955,7 +4018,10 @@ final class SoftwarePlaybackHost {
         // not eat a rebuffer pause at every session start.
         var everHadLead = false
         var parkedSeekGeneration = seekGeneration()
-        let decoupleAudio = (!isLive || directLiveSource != nil) && audioDecoder != nil && audioOutput != nil
+        // A passed-through track is paced like a decoded one: its packets lead the clock as far as decoded
+        // sound would, and a lead that runs out is a stall (the clock pauses, the film's sound holds).
+        let decoupleAudio = (!isLive || directLiveSource != nil) && (audioDecoder != nil || passedThroughPackets != nil)
+            && audioOutput != nil
         // AE#395: the diagnostic line's audio marker, written on every route. `lastEnqueuedAudioPtsSec`
         // is the pacing input and only exists where audio is decoupled, so a live session's line read
         // `aLead=-` throughout, on exactly the sessions where the lead decides whether a long-latency
@@ -4261,6 +4327,8 @@ final class SoftwarePlaybackHost {
             // And the producer's own: a seek's flush that lands between the generation check below and
             // the feed would let a pre-seek packet re-anchor the APAC bridge for the whole post-seek run.
             let audioFeedEpochBeforeRead = audioDecoder?.feedEpoch ?? 0
+            // And a passed-through track's: a seek's `clear` retires a packet read for the old place.
+            let passedEpochBeforeRead = passedThroughPackets?.epoch ?? 0
             let packet: UnsafeMutablePointer<AVPacket>?
             do {
                 if let readAhead {
@@ -4599,6 +4667,19 @@ final class SoftwarePlaybackHost {
                    audioDecoder == nil || (audioPacketsSeen >= audioFirstBufferPacketBudget && !audioBuffersProduced) {
                     armFromVideoPacket(packet, aOut)
                 }
+            } else if streamIdx == audioStreamIndex, let passed = passedThroughPackets {
+                // A passed-through track: the packet goes to the receiver's stream as it is, stamped on the
+                // source axis the clock runs on; the renderer carries nothing. The clock arms on video.
+                let ticks = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
+                if seekGeneration() == genBeforeRead, ticks != Int64.min, let data = packet.pointee.data,
+                   packet.pointee.size > 0 {
+                    let seconds = Double(ticks) * audioTimeBaseSeconds
+                    passed.add(Data(bytes: data, count: Int(packet.pointee.size)),
+                               film: CMTime(seconds: seconds, preferredTimescale: 192_000), epoch: passedEpochBeforeRead)
+                    if decoupleAudio { lastEnqueuedAudioPtsSec = seconds }
+                    diagAudioPtsSec = seconds
+                    diagAudioPtsGeneration = genBeforeRead
+                }
             } else if streamIdx == audioStreamIndex, let aDec = audioDecoder, let aOut = audioOutput {
                 // Background audio-only: the video gate is bypassed, so pace on the audio renderer to avoid
                 // buffering the rest of the file. Park on condition while paused (same shape as the video gate).
@@ -4740,6 +4821,7 @@ final class SoftwarePlaybackHost {
                 self.checkSurfaceVisibilityIfDue()
                 self.sampleResidentRanges()
                 guard let aOut = self.audioOutput else { return }
+                if self.passedThrough != nil { self.passedThroughFilm?.tick() }
                 self.pollAudioRendererStatus(aOut.renderer.status)
                 // Counted while the queue is healthy: by the time a recovery trigger arrives the queue
                 // has failed or been flushed, and the frames the clock passed would be uncounted.

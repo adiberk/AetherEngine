@@ -2031,8 +2031,6 @@ extension AetherEngine {
         generation: UInt64,
         elType: String? = nil
     ) async throws {
-        // Another host plays this title's sound: a stream left open by the last title ends first.
-        await endPassedThroughFilm()
         try checkLoadCurrent(generation)
         sessionCacheStatusToken &+= 1
         diagnostics.sessionCacheStatus = .inactive
@@ -2076,7 +2074,12 @@ extension AetherEngine {
         host.upscalePlan = upscaleRebuild.plan
         host.elType = elType ?? sourceElType
         host.objectAudioRendering = loadedOptions.objectAudioRendering
-        host.audioPassthrough = loadedOptions.audioPassthrough
+        // A title moved to decoded sound (`moveToDecodedSound`) is built once with no passthrough asked.
+        let decodesNow = decodesNextLoad
+        decodesNextLoad = nil
+        refusalStandingDown = decodesNow
+        host.audioPassthrough = decodesNow == nil ? loadedOptions.audioPassthrough : nil
+        passThroughFilm(softwareHost: host)
         host.setAudioDelay(loadedOptions.audioDelaySeconds)   // AE#464: before the decoder opens
         host.audioShaping = loadedOptions.audioShaping        // AE#923: likewise
         if isLive { host.liveEdgeCushionSeconds = loadedOptions.liveEdgeCushionSeconds }

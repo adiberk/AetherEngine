@@ -1995,7 +1995,7 @@ final class NativeAVPlayerHost {
     func pause() {
         playIntent = false
         avPlayer.pause()
-        passedThroughFilm?.held()
+        passedThroughFilm?.pauseAsked()
     }
 
     /// Whether the picture may play now: a passed-through title's first play waits for the opening's

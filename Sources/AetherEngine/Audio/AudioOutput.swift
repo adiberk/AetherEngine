@@ -69,7 +69,6 @@ final class AudioOutput: @unchecked Sendable {
         if let automaticFlushObserver {
             NotificationCenter.default.removeObserver(automaticFlushObserver)
         }
-        PassthroughCarrier.made?.rendering(ObjectIdentifier(self), false, what: "the software clock")
     }
 
     /// The synchronizer's rate. A stopped clock and a running clock whose timebase has stalled read
@@ -89,21 +88,60 @@ final class AudioOutput: @unchecked Sendable {
         return rate == commandedRate
     }
 
-    /// Every rate write goes through here. Called with `lock` held.
+    /// Every rate write goes through here. Called with `lock` held. On a passed-through title every start
+    /// is scheduled at a host time from which its sound loses nothing, and every write is said to the
+    /// sound as where the picture is at that host time (`SoundTie`).
     private func commandRate(_ rate: Float, time: CMTime, atHostTime host: CMTime? = nil) {
         commandedRate = rate
-        // Every start of this clock comes through here: the engine has handed a passed-through title's
-        // lead-in over before it (`startAfterLeadIn`, `play()`); one still playing is stopped at once,
-        // and none starts while the clock runs.
-        if rate != 0 {
-            PassthroughCarrier.made?.rendering(ObjectIdentifier(self), true, what: "the software clock")
+        guard let tie = _soundTie else {
+            if let host {
+                synchronizer.setRate(rate, time: time, atHostTime: host)
+            } else {
+                synchronizer.setRate(rate, time: time)
+            }
+            return
         }
-        if let host {
-            synchronizer.setRate(rate, time: time, atHostTime: host)
-        } else {
-            synchronizer.setRate(rate, time: time)
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
+        let at = rate == 0 ? now : SoundTie.start(asked: host ?? now, soundLosesNothingFrom: tie.soundLosesNothingFrom())
+        synchronizer.setRate(rate, time: time, atHostTime: at)
+        tie.moved(PictureReading(film: timeline.sourceTime(forRenderer: time), hostTime: at, rate: Double(rate),
+                                 rateAgainstSound: nil))
+    }
+
+    /// A passed-through title's picture clock, tied to its sound (`PassedThroughFilm`): this output's own
+    /// audio renderer carries nothing, the sound plays on the receiver's stream, and the picture is
+    /// conducted here as for any title. Every start is scheduled at a host time no sooner than the
+    /// sound can lose nothing from (a prerolled start a quarter second ahead already is, as a rule), so
+    /// the track joins the picture exactly; every write, a stop included, is one reading: the film at a
+    /// host time and the rate from there, which the sound runs from or holds at.
+    struct SoundTie: Sendable {
+        /// The earliest host time a run loses nothing of the track from; nil with no stream open.
+        let soundLosesNothingFrom: @Sendable () -> CMTime?
+        /// Each clock write, in order, as the picture's reading at its host time. Called with this
+        /// output's lock held: it must not call back into the output.
+        let moved: @Sendable (PictureReading) -> Void
+
+        /// When a start asked for `asked` happens: then, or later if the sound would lose some of it.
+        static func start(asked: CMTime, soundLosesNothingFrom: CMTime?) -> CMTime {
+            soundLosesNothingFrom.map { CMTimeMaximum(asked, $0) } ?? asked
         }
-        if rate == 0 { PassthroughCarrier.made?.rendering(ObjectIdentifier(self), false, what: "the software clock") }
+    }
+
+    /// Set on the main actor before the clock is armed, for a passed-through title only.
+    var soundTie: SoundTie? {
+        get { lock.withLock { _soundTie } }
+        set { lock.withLock { _soundTie = newValue } }
+    }
+    private var _soundTie: SoundTie?  // guarded by lock
+
+    /// The picture now, for a passed-through title's sound: the film at this host time, the clock's rate,
+    /// and its rate against `soundClock` (the receiver's stream's), which reads 1 while the two keep step.
+    func pictureReading(soundClock: CMClock?) -> PictureReading {
+        let timebase = synchronizer.timebase
+        let host = CMClockGetTime(CMClockGetHostTimeClock())
+        let at = CMSyncConvertTime(host, from: CMClockGetHostTimeClock(), to: timebase)
+        return PictureReading(film: timeline.sourceTime(forRenderer: at), hostTime: host, rate: CMTimebaseGetRate(timebase),
+                              rateAgainstSound: soundClock.map { CMSyncGetRelativeRate(timebase, relativeTo: $0) })
     }
 
     /// AE#395: the renderer's own view of its queue, for the diagnostic line: `status/sufficient/error`.

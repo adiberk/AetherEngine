@@ -6,6 +6,31 @@ import AetherLibavutil
 
 extension SoftwarePlaybackHost {
 
+    /// The session's track as the receiver's stream will send it, when the host asked for passthrough
+    /// (`audioPassthrough`, with a film to drive it: `passedThroughFilm`) and the track itself decides so (`AudioPassthrough.trackVerdict`): its packets
+    /// go to a queue the stream reads (`TrackPacketQueue`) and this host's renderer carries nothing. The
+    /// carrier is not asked here: the sound's owner asks it when the film opens the stream, and a refusal
+    /// there moves the title to decoded sound. Nil means "decoded as usual", with the reason in
+    /// `audioPassthroughRefusal` for a format passthrough knows. Live sessions and shaped sound decode.
+    func passedThroughTrack(stream: UnsafeMutablePointer<AVStream>, isLive: Bool, into packets: TrackPacketQueue) -> PassedThroughTrack? {
+        audioPassthroughRefusal = nil
+        guard let passthrough = audioPassthrough, passedThroughFilm != nil, !isLive, !audioShaping.isActive,
+              let par = stream.pointee.codecpar else { return nil }
+        let track = PassthroughTrack(par.pointee)
+        switch passthrough.trackVerdict(for: track) {
+        case .sends(let format, _):
+            EngineLog.emit("[SWHost] audio: \(format) passed through: its packets go to the receiver's stream, "
+                           + "the renderer carries nothing", category: .swPlayback)
+            return PassedThroughTrack(track: track, format: format, packets: packets)
+        case .decodes(let reason):
+            audioPassthroughRefusal = reason
+            EngineLog.emit("[SWHost] audio: passthrough refused (\(reason)); decoding as usual", category: .swPlayback)
+            return nil
+        case .notAFormat:
+            return nil
+        }
+    }
+
     /// Picks and builds the audio producer for the session's track: the PCM decode every session had,
     /// or one of the two Atmos routes (`SoftwareAtmosRoute`). Every way an Atmos route can be
     /// unavailable (a stream that is not JOC, an OS without the APAC encoder, a build without the
@@ -27,32 +52,6 @@ extension SoftwarePlaybackHost {
             EngineLog.emit("[SWHost] audio: AE#923 shaping (\(audioShaping.summary)) keeps the track on the PCM decode",
                            category: .swPlayback)
             return try pcm()
-        }
-        audioPassthroughRefusal = nil
-        if let passthrough = audioPassthrough, !isLive {
-            switch passthrough.choice(for: par.pointee) {
-            case .sends(let format):
-                switch PassthroughCarrier.shared.hold() {
-                case .held:
-                    if let producer = SoftwarePassthroughProducer(format: format, stream: stream) {
-                        audioPassthroughRefusal = nil
-                        // The receiver hears the lead-in from here until the clock starts.
-                        PassthroughCarrier.shared.startLeadIn(.load, format: format)
-                        EngineLog.emit("[SWHost] audio: passed through as IEC 61937 bursts on a 2-channel "
-                                       + "\(Carrier.rate) Hz carrier", category: .swPlayback)
-                        return (producer, .passthrough(format))
-                    }
-                    audioPassthroughRefusal = .couldNotStart(format)
-                    EngineLog.emit("[SWHost] audio: the passthrough producer couldn't be built; decoding as usual", category: .swPlayback)
-                case .refused(let reason):
-                    audioPassthroughRefusal = reason
-                    EngineLog.emit("[SWHost] audio: passthrough refused (\(reason)); decoding as usual", category: .swPlayback)
-                }
-            case .decodes(let reason):
-                audioPassthroughRefusal = reason
-            case .notAFormat:
-                break
-            }
         }
         guard objectAudioRendering != .off, !isLive else {
             if let note = Self.eac3PCMRouteNote(

@@ -11,15 +11,19 @@ struct PictureReading: Equatable, Sendable {
     let rateAgainstSound: Double?
 }
 
-/// A passed-through film's sound as its AVPlayer host drives it. The host reports what its picture does
-/// (a load, a play asked, the timebase moving or stopping, a pause, a seek, a stall, the end, mute, a
-/// speed, the next title, the route, the player going); this says to the sound (`PassedThroughSound`)
-/// what each means, hears what the sound says back, and tells the host the only two things the host must
-/// do about it: play now (a play that waited for the opening, or for the last stream to end), or move the
-/// title to decoded sound at its place. It knows nothing of AVPlayer, so every rule here is a test.
+/// A passed-through film's sound as the host that plays its picture drives it: the AVPlayer host
+/// (`NativeAVPlayerHost`, its item's timebase read by `PictureTimebaseWatch`) and the engine's own
+/// picture path (`SoftwarePlaybackHost`, its clock's writes read by `AudioOutput.SoundTie`) alike. The
+/// host reports what its picture does (a load, a play asked, the picture moving or stopping, a pause, a
+/// seek, a stall, the end, mute, a speed, the next title, the route, the player going); this says to the
+/// sound (`PassedThroughSound`) what each means, hears what the sound says back, and tells the host the
+/// only things the host must do about it: play now (a play that waited for the opening, or for the last
+/// stream to end), or move the title to decoded sound at its place (or back). It knows no host, so every
+/// rule here is a test.
 ///
-/// The picture starts and the sound joins it: every run is placed at the picture's own start, read from
-/// its timebase, and the sound loses what it cannot lay by then (logged by the stream, run by run).
+/// The picture starts and the sound joins it: every run is placed at the picture's own start, and the
+/// sound loses what it cannot lay by then (logged by the stream, run by run). The software path's starts
+/// are scheduled where the sound loses nothing.
 @MainActor
 final class PassedThroughFilm {
     /// What only the host can do.
@@ -92,6 +96,10 @@ final class PassedThroughFilm {
     /// The clock the picture follows (`AVPlayer.sourceClock`) while a stream carries the title.
     var pictureClock: CMClock? { phase == .open ? sound.pictureClock : nil }
 
+    /// The earliest host time a run loses nothing of the track from (the software path schedules its
+    /// starts no sooner); nil with no stream open. Read on any thread.
+    nonisolated var soundLosesNothingFrom: CMTime? { sound.losesNothingFrom }
+
     // MARK: - What the host reports
 
     /// A title whose track is passed through (`asked` the formats the host confirmed) is loading: the
@@ -151,6 +159,13 @@ final class PassedThroughFilm {
         guard reading.rate == 1 else { return held() }
         running = true
         sound.run(film: reading.film, atHostTime: reading.hostTime)
+    }
+
+    /// The host was asked to pause: a play still waiting for the opening is not ordered after all, and
+    /// the sound holds.
+    func pauseAsked() {
+        playWaits = false
+        held()
     }
 
     /// A pause, a held skip, a scrub, a seek's start, a stall, the title's end: silence from the next

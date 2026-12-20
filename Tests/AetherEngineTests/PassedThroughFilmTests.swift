@@ -4,7 +4,7 @@ import Testing
 import AetherLibavcodec
 @testable import AetherEngine
 
-/// The AVPlayer host's passed-through sound (`PassedThroughFilm`) against a fake sound: every event the
+/// A passed-through film's sound as its picture's host drives it (`PassedThroughFilm`), against a fake sound: every event the
 /// host reports becomes the sound's words in order, and everything the sound says back becomes what the
 /// host must do (play now, or move the title to decoded sound).
 @MainActor
@@ -111,6 +111,21 @@ struct PassedThroughFilmTests {
         try await waitFor { rig.orders == [.play] }
         #expect(rig.film.playAsked())
         #expect(rig.sound.words == ["open"])
+    }
+
+    @Test("A pause asked while the first play waits for the opening means no play is ordered after it")
+    func aPauseDuringTheOpeningStands() async throws {
+        let rig = Rig()
+        rig.film.load(Self.track(), asked: Self.asked)
+        try await waitFor { rig.sound.opensWaiting == 1 }
+        #expect(!rig.film.playAsked())
+        rig.film.pauseAsked()
+        rig.sound.answer(Self.sends)
+        rig.sound.tell(.openingOver)
+        try await waitFor { rig.film.pictureClock != nil }
+        try await Task.yield()
+        #expect(rig.orders.isEmpty, "the play the person paused was ordered anyway")
+        #expect(rig.film.playAsked(), "a play asked now goes at once")
     }
 
     @Test("An opening told before the verdict comes back (a stream that goes on) still lets the play go")

@@ -43,4 +43,26 @@ struct PassthroughOffTests {
         #expect(host.pictureReading() == nil)
         #expect(CarrierHold.made == nil)
     }
+
+    @MainActor
+    @Test("a software load passes nothing through, ties no clock and makes no sound", .timeLimit(.minutes(1)))
+    func softwareLoadMakesNothing() async throws {
+        let engine = try AetherEngine()
+        let host = SoftwarePlaybackHost(reposition: { _, _, _, _, _ in .landed })
+        defer { host.stop() }
+        engine.passThroughFilm(softwareHost: host)
+        #expect(engine.passedThroughFilm == nil)
+        #expect(host.passedThroughFilm == nil)
+        let dem = Demuxer()
+        try dem.open(url: PassthroughClip.url("film-eac3.mkv"))
+        try await host.load(demuxer: dem, startPosition: nil, audioSourceStreamIndex: nil)
+        host.play()
+        try await waitFor { host.framesEnqueued > 0 }
+        host.pause()
+        #expect(host.passedThrough == nil)
+        #expect(host.audioRoute == .pcm)
+        #expect(host.audioDelivery == .decoded)
+        #expect(host.audioPassthroughRefusal == nil)
+        #expect(CarrierHold.made == nil)
+    }
 }

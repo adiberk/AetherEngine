@@ -86,10 +86,17 @@ extension AetherEngine {
             )
 
         case .sampleTimestamps:
+            softwareHost?.setAudioDelay(clamped)
+            // A passed-through title's sound is the receiver's stream: the offset is its lip sync, from
+            // the next run, with no re-anchor.
+            if setPassedThroughLipSync(clamped) {
+                EngineLog.emit("[AetherEngine] AE#464: audio delay = \(Self.ms(clamped)) as the passed-through "
+                               + "title's lip sync, from its next run", category: .engine)
+                return
+            }
             // The renderer takes the new stamp on the next buffer. What is already decoded still
             // carries the old one, so re-anchor to bring the change to the playhead: on this path
             // that is a flush and a demuxer reposition, and it lands inside a seek.
-            softwareHost?.setAudioDelay(clamped)
             EngineLog.emit(
                 "[AetherEngine] AE#464: audio delay = \(Self.ms(clamped)) on the software path",
                 category: .engine

@@ -1,10 +1,10 @@
 import Foundation
 import CoreMedia
 
-/// The native (AVPlayer) path's passed-through sound, wired once per load: the engine owns one
+/// A passed-through title's sound, wired once per load on either picture path: the engine owns one
 /// `PassedThroughFilm` for as long as the player is open (so its stream goes on from one title to the
-/// next), hands it to the host, which reports what its picture does, and carries out its two orders.
-/// Nothing of it is made while `LoadOptions.audioPassthrough` is nil.
+/// next, whichever host plays its picture), hands it to the host, which reports what its picture does,
+/// and carries out its orders. Nothing of it is made while `LoadOptions.audioPassthrough` is nil.
 extension AetherEngine {
     /// A native load's session is built: its passed-through track (if any) is said to the film, which
     /// asks the stream beside the load; a title with none ends a stream left open by the last one.
@@ -22,6 +22,17 @@ extension AetherEngine {
         film.load(track, asked: asked)
     }
 
+    /// A software load's host is built: it drives the film with its own track once its clock exists
+    /// (`SoftwarePlaybackHost.tellFilm`): a passed-through track opens the stream beside the load, a
+    /// decoded one ends a stream left open by the last title.
+    func passThroughFilm(softwareHost host: SoftwarePlaybackHost) {
+        guard loadedOptions.audioPassthrough != nil || passedThroughFilm != nil else {
+            host.passedThroughFilm = nil
+            return
+        }
+        host.passedThroughFilm = passedThroughFilm ?? makePassedThroughFilm()
+    }
+
     /// The next title in this player is loading: the stream holds in silence through it.
     func passedThroughFilmNextTitle() {
         passedThroughFilm?.nextTitle()
@@ -33,12 +44,13 @@ extension AetherEngine {
     }
 
     /// The stream ends on a whole burst, the carrier is given back and the film goes: at a final stop,
-    /// and before a title whose sound another host plays (the software path, audio only). A native
-    /// title after that opens a new one, from rest.
+    /// and before a title whose sound an audio-only host plays. A title with a picture after that opens
+    /// a new one, from rest.
     func endPassedThroughFilm() async {
         guard let film = passedThroughFilm else { return }
         passedThroughFilm = nil
         nativeHost?.passedThroughFilm = nil
+        softwareHost?.passedThroughFilm = nil
         await film.close()
     }
 
@@ -54,7 +66,7 @@ extension AetherEngine {
         let film = PassedThroughFilm(
             sound: ReceiverSound(carrier: .shared),
             soundLeavesByHDMI: { CarrierHold.shared.leavesByHDMI },
-            picture: { [weak self] in self?.nativeHost?.pictureReading() },
+            picture: { [weak self] in self?.filmsHostReading() },
             after: { delay, work in
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(work) }
             },
@@ -66,7 +78,7 @@ extension AetherEngine {
     private func passedThroughFilmOrdered(_ order: PassedThroughFilm.Order) {
         switch order {
         case .play:
-            nativeHost?.play()
+            if let host = softwareHost, host.passedThroughFilm != nil { host.play() } else { nativeHost?.play() }
         case .decode(let why):
             moveToDecodedSound(why)
         case .passThroughAgain:
@@ -74,6 +86,12 @@ extension AetherEngine {
                            category: .engine)
             reloadAtItsPlace()
         }
+    }
+
+    /// The picture now, from the host that plays it.
+    private func filmsHostReading() -> PictureReading? {
+        if let host = softwareHost, host.passedThroughFilm != nil { return host.pictureReading() }
+        return nativeHost?.pictureReading()
     }
 
     /// The one mover of a passed-through title to decoded sound, whatever the cause (the carrier refused

@@ -3,13 +3,6 @@ import AetherLibavformat
 import AetherLibavcodec
 import AetherLibavutil
 
-/// A session's passed-through track: what the receiver's stream is opened for, and where it reads.
-struct PassedThroughTrack: Sendable {
-    let track: PassthroughTrack
-    let format: PassthroughFormat
-    let packets: TrackPacketStore
-}
-
 extension HLSVideoEngine {
 
     /// The producer for a track the host asked to pass through (`AudioPassthrough`) and that the

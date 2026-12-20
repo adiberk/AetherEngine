@@ -1061,7 +1061,7 @@ public final class AetherEngine: ObservableObject {
         recomputeAudioShapingState()
         let refusal: AudioPassthroughRefusal?
         if playbackBackend == .software {
-            refusal = softwareHost?.audioPassthroughRefusal
+            refusal = softwareHost == nil ? nil : softwareHost?.audioPassthroughRefusal ?? refusalStandingDown
         } else {
             refusal = nativeVideoSession == nil ? nil : nativeVideoSession?.audioPassthroughRefusal ?? refusalStandingDown
         }

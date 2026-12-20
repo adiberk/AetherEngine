@@ -14,8 +14,17 @@ final class RecordingOutput: ReceiverOutput, @unchecked Sendable {
     let log: StepLog?
     let outputClock = CMClockGetHostTimeClock()
 
-    init(log: StepLog? = nil) {
+    /// Whether its frames follow the host's clock from the moment it starts, as a renderer's do (no host
+    /// time maps to a frame before then), rather than from host time zero with a clock the test moves.
+    let playsOnTheHostClock: Bool
+    private var startedAt = CMTime.zero
+    /// The host time at its frame 0: zero, or when it started on the host's clock.
+    var origin: CMTime { lock.withLock { startedAt } }
+
+    init(log: StepLog? = nil, playsOnTheHostClock: Bool = false) {
         self.log = log
+        self.playsOnTheHostClock = playsOnTheHostClock
+        restsUntilStarted = playsOnTheHostClock
     }
 
     private var clock: Int64 = 0
@@ -38,14 +47,14 @@ final class RecordingOutput: ReceiverOutput, @unchecked Sendable {
 
     var playedFrame: Int64 { lock.withLock { clock } }
     func play(to frame: Int64) { lock.withLock { clock = frame } }
-    /// Host time maps to the stream's frames one to one from host time zero.
+    /// Host time maps to the stream's frames one to one from `origin`.
     func frame(atHostTime hostTime: CMTime) -> Int64? {
         if restsUntilStarted, !lock.withLock({ started }) { return nil }
-        return Carrier.frames(hostTime)
+        return Carrier.frames(CMTimeSubtract(hostTime, origin))
     }
     func hostTime(atFrame frame: Int64) -> CMTime? {
         if restsUntilStarted, !lock.withLock({ started }) { return nil }
-        return Carrier.time(frame)
+        return CMTimeAdd(Carrier.time(frame), origin)
     }
     func enqueue(_ words: Data, at frame: Int64) -> ReceiverOutputAnswer {
         lock.withLock {
@@ -69,7 +78,10 @@ final class RecordingOutput: ReceiverOutput, @unchecked Sendable {
     }
     func start() {
         endAtStart = end
-        lock.withLock { started = true }
+        lock.withLock {
+            started = true
+            if playsOnTheHostClock { startedAt = CMClockGetTime(CMClockGetHostTimeClock()) }
+        }
     }
     func stop() {
         lock.withLock { stopped = true }
