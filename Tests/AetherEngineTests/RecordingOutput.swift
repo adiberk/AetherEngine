@@ -21,8 +21,12 @@ final class RecordingOutput: ReceiverOutput, @unchecked Sendable {
     /// The host time at its frame 0: zero, or when it started on the host's clock.
     var origin: CMTime { lock.withLock { startedAt } }
 
-    init(log: StepLog? = nil, playsOnTheHostClock: Bool = false) {
+    /// The shape of the words it is handed.
+    let shape: Carrier
+
+    init(log: StepLog? = nil, shape: Carrier = .twoChannel, playsOnTheHostClock: Bool = false) {
         self.log = log
+        self.shape = shape
         self.playsOnTheHostClock = playsOnTheHostClock
         restsUntilStarted = playsOnTheHostClock
     }
@@ -70,7 +74,7 @@ final class RecordingOutput: ReceiverOutput, @unchecked Sendable {
         lock.withLock {
             handed = handed.compactMap { piece in
                 guard piece.frame < frame else { return nil }
-                let keep = Int(frame - piece.frame) * Carrier.twoChannel.bytesPerFrame
+                let keep = Int(frame - piece.frame) * shape.bytesPerFrame
                 return keep >= piece.words.count ? piece : (piece.frame, piece.words.prefix(keep))
             }
         }
@@ -90,12 +94,12 @@ final class RecordingOutput: ReceiverOutput, @unchecked Sendable {
 
     var pieces: [(frame: Int64, words: Data)] { lock.withLock { handed } }
     /// Where what was handed ends.
-    var end: Int64 { pieces.map { $0.frame + Self.frames($0.words) }.max() ?? 0 }
+    var end: Int64 { pieces.map { $0.frame + shape.frames(bytes: $0.words.count) }.max() ?? 0 }
     /// What the output plays from frame 0: each piece at its own frame, zeros where nothing was handed.
     var carrier: Data {
-        var laid = Data(count: Int(end) * Carrier.twoChannel.bytesPerFrame)
+        var laid = Data(count: Int(end) * shape.bytesPerFrame)
         for piece in pieces {
-            let at = Int(piece.frame) * Carrier.twoChannel.bytesPerFrame
+            let at = Int(piece.frame) * shape.bytesPerFrame
             laid.replaceSubrange(at..<(at + piece.words.count), with: piece.words)
         }
         return laid
@@ -104,10 +108,8 @@ final class RecordingOutput: ReceiverOutput, @unchecked Sendable {
     var overlaps: [Int64] {
         let held = pieces
         return held.enumerated().compactMap { index, piece in
-            held[..<index].contains { $0.frame < piece.frame + Self.frames(piece.words) && piece.frame < $0.frame + Self.frames($0.words) }
+            held[..<index].contains { $0.frame < piece.frame + shape.frames(bytes: piece.words.count) && piece.frame < $0.frame + shape.frames(bytes: $0.words.count) }
                 ? piece.frame : nil
         }
     }
-
-    private static func frames(_ words: Data) -> Int64 { Int64(words.count / Carrier.twoChannel.bytesPerFrame) }
 }

@@ -52,4 +52,15 @@ final class StreamVerdictTests: XCTestCase {
         XCTAssertEqual(all.trackVerdict(for: track(AV_CODEC_ID_DTS, profile: AV_PROFILE_UNKNOWN)), .decodes(.notThisStream(.dts)))
         XCTAssertEqual(all.trackVerdict(for: track(AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_EXPRESS)), .decodes(.notThisStream(.dtsHD)))
     }
+
+    /// The verdict's format picks its carrier: TrueHD its standard eight channels, played through the
+    /// output unit; every other format two, through the renderer.
+    func testTrueHDRidesEightChannelsAndEveryOtherFormatTwo() {
+        XCTAssertEqual(PassthroughFormat.trueHD.carrier, .eightChannel)
+        XCTAssertEqual(PassthroughFormat.trueHD.carrier.output, .outputUnit)
+        for format in [PassthroughFormat.dolbyDigital, .dolbyDigitalPlus, .dts, .dtsHD] {
+            XCTAssertEqual(format.carrier, .twoChannel, format.rawValue)
+            XCTAssertEqual(format.carrier.output, .renderer, format.rawValue)
+        }
+    }
 }

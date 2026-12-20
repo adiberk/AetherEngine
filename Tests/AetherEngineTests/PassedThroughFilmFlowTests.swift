@@ -26,7 +26,7 @@ struct PassedThroughFilmFlowTests {
         lazy var film: PassedThroughFilm = {
             let (output, ticks) = (output, ticks)
             let sound = ReceiverSound(carrier: CarrierHold(session: FakeCarrierSession()), reset: NoWaitReset(),
-                                      makeOutput: { output }, makeTicks: { ticks })
+                                      makeOutput: { _ in output }, makeTicks: { ticks })
             return PassedThroughFilm(sound: sound, soundLeavesByHDMI: { true }, picture: { nil },
                                      order: { [unowned self] in orders.append($0) })
         }()

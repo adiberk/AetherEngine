@@ -1,5 +1,8 @@
 import Foundation
 import CoreMedia
+#if os(iOS) || os(tvOS)
+import AVFAudio
+#endif
 
 /// What a host that plays a passed-through title's picture says to the title's sound, and hears back.
 /// The host is the conductor: it says where the film is and when it stops; everything about the
@@ -16,7 +19,9 @@ import CoreMedia
 protocol PassedThroughSound: AnyObject, Sendable {
     /// The one verdict for `track`: the track itself (confirmed, packs, has silence), then the carrier.
     /// Sent, its stream is open in its silence, read from `source`, and `heard` hears what follows; a
-    /// stream open already goes on into it (the next title, another track: no reset). A stream that
+    /// stream open already goes on into it (the next title, another track: no reset) while the track rides
+    /// its carrier's shape; a track of the other shape (TrueHD's eight channels, every other format's two)
+    /// ends it, and its own opens from rest. A stream that
     /// opens from rest always opens behind the receiver's reset (`ReceiverReset`), before the carrier
     /// is asked, while the sound leaves by HDMI; a track that decodes anyway never runs it. Refused, a stream kept open from the last title has ended on a
     /// whole burst and the carrier is given back before this returns, so decoded sound may start at
@@ -114,7 +119,8 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
 /// player's drain and carrier given back and a new one's reset and hold are turns of the same line.
 ///
 /// The stream's life is its player's: a caller's stream stays open through a pause of any length, a
-/// seek, a stall, the next title and another track; another caller's open ends it on a whole burst,
+/// seek, a stall, the next title and another track of its carrier's shape (`PassthroughFormat.carrier`); a track of
+/// the other shape, or another caller's open, ends it on a whole burst,
 /// gives the carrier back and opens from rest behind the reset, by rule, so a rate asked away and back
 /// and whatever else the receiver heard between players never matter. A caller's close ends only its
 /// own stream, and cancels only its own opens said before it, so the order a close and another caller's
@@ -141,7 +147,7 @@ final class ReceiverLine: @unchecked Sendable {
 
     private let carrier: CarrierHold
     private let reset: any ReceiverResetting
-    private let makeOutput: @Sendable () -> any ReceiverOutput
+    private let makeOutput: @Sendable (Carrier) -> any ReceiverOutput
     private let makeTicks: @Sendable () -> any FeedTicks
     private let turns = TurnLine()
     /// Where the streams tell what they see.
@@ -164,12 +170,27 @@ final class ReceiverLine: @unchecked Sendable {
     private var resetting: (caller: Int, number: Int, task: Task<Void, Never>)?
 
     init(carrier: CarrierHold, reset: (any ReceiverResetting)? = nil,
-         makeOutput: @escaping @Sendable () -> any ReceiverOutput = { RendererOutput() },
+         makeOutput: @escaping @Sendable (Carrier) -> any ReceiverOutput = ReceiverLine.output(for:),
          makeTicks: @escaping @Sendable () -> any FeedTicks = { TimerTicks() }) {
         self.carrier = carrier
         self.reset = reset ?? ReceiverReset(carrier: carrier)
         self.makeOutput = makeOutput
         self.makeTicks = makeTicks
+    }
+
+    /// The output that plays `carrier`'s words untouched on a device (`Carrier.output`): the one place
+    /// a shape's output is chosen. The output unit's latency is read here, off any lock.
+    static func output(for carrier: Carrier) -> any ReceiverOutput {
+        switch carrier.output {
+        case .renderer:
+            return RendererOutput()
+        case .outputUnit:
+            #if os(iOS) || os(tvOS)
+            return UnitOutput(carrier: carrier, latency: AVAudioSession.sharedInstance().outputLatency)
+            #else
+            return UnitOutput(carrier: carrier, latency: 0)
+            #endif
+        }
     }
 
     func newCaller() -> Int {
@@ -289,7 +310,7 @@ final class ReceiverLine: @unchecked Sendable {
             return sent
         }
         if let current = lock.withLock({ opened }) {
-            if current.caller == caller {
+            if current.caller == caller, current.silence.format.carrier == format.carrier {
                 if case .refused(let why) = carrier.hold(format.carrier) {
                     stopAndGiveBack(current, "the carrier was refused for the next track")
                     return .decodes(why)
@@ -298,8 +319,10 @@ final class ReceiverLine: @unchecked Sendable {
                 EngineLog.emit("[Passthrough] the stream goes on into the next \(format.rawValue) track", category: .engine)
                 return sent
             }
-            // Another player's stream: it ends first, and this one opens from rest.
-            await endTheStream(for: caller, "another player opens its own stream")
+            // Another player's stream, or this player's on another shape (a channel count changed under
+            // live bursts is the rate's case again): it ends first, and this one opens from rest.
+            await endTheStream(for: caller, current.caller == caller ? "the next track rides another carrier"
+                                                                     : "another player opens its own stream")
         }
         if let refused = carrier.refusal(before: format.carrier) {
             giveBackCarrier("the carrier was refused before anything was asked")
@@ -372,7 +395,8 @@ final class ReceiverLine: @unchecked Sendable {
             streamsOpened += 1
             return (streamsOpened, self.muted.contains(caller))
         }
-        let stream = ReceiverStream(silence: silence, source: source, opening: OpeningSilence.fromCold, output: makeOutput(), ticks: makeTicks(),
+        let stream = ReceiverStream(silence: silence, source: source, opening: OpeningSilence.fromCold, output: makeOutput(silence.format.carrier),
+                                    ticks: makeTicks(),
                                     events: events) { [weak self] event in self?.streamSaid(event, number: number) }
         if muted { stream.mute(true) }
         lock.withLock { opened = Opened(stream: stream, number: number, caller: caller, openSaid: said, silence: silence, heard: heard) }

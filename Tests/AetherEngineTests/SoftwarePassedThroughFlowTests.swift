@@ -31,7 +31,7 @@ struct SoftwarePassedThroughFlowTests {
         lazy var sound: ReceiverSound = {
             let (output, ticks) = (output, ticks)
             return ReceiverSound(carrier: CarrierHold(session: FakeCarrierSession()), reset: NoWaitReset(),
-                                 makeOutput: { output }, makeTicks: { ticks })
+                                 makeOutput: { _ in output }, makeTicks: { ticks })
         }()
         lazy var film: PassedThroughFilm = {
             PassedThroughFilm(

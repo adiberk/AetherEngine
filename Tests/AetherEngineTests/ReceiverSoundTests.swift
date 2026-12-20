@@ -18,8 +18,8 @@ final class ReceiverSoundTests: XCTestCase {
         private var overlapped = false
 
         /// A new output; noted if one made before it still plays.
-        func make(_ log: StepLog) -> RecordingOutput {
-            let output = RecordingOutput(log: log)
+        func make(_ log: StepLog, _ carrier: Carrier) -> RecordingOutput {
+            let output = RecordingOutput(log: log, shape: carrier)
             lock.withLock {
                 if made.contains(where: { !$0.output.stopped }) { overlapped = true }
                 made.append((output, ManualTicks()))
@@ -72,14 +72,19 @@ final class ReceiverSoundTests: XCTestCase {
     private static let dts = PassthroughTrack(codecID: AV_CODEC_ID_DTS, sampleRate: 48_000, profile: AV_PROFILE_DTS, channels: 6)
     private static let dtsHD = PassthroughTrack(codecID: AV_CODEC_ID_DTS, sampleRate: 48_000, profile: AV_PROFILE_DTS_HD_MA, channels: 6)
     private static let trueHD96 = PassthroughTrack(codecID: AV_CODEC_ID_TRUEHD, sampleRate: 96_000, profile: 0, channels: 6)
+    private static let trueHD = PassthroughTrack(codecID: AV_CODEC_ID_TRUEHD, sampleRate: 48_000, profile: 0, channels: 6)
     /// The session's ask that gives the carrier back: the rate, channels and multichannel from before.
     private static let givenBack = "put back true 48000 6"
 
-    /// Each output it makes is written "output" in the session's log, and "output stopped" as it stops.
+    /// Each output it makes is written "output" in the session's log ("output 8" for eight channels), and
+    /// "output stopped" as it stops.
     private func sound() -> ReceiverSound {
         let (kept, log) = (kept, session.log)
         return ReceiverSound(carrier: carrier, reset: reset,
-                             makeOutput: { log.add("output"); return kept.make(log) },
+                             makeOutput: { shape in
+                                 log.add(shape == .twoChannel ? "output" : "output \(shape.channels)")
+                                 return kept.make(log, shape)
+                             },
                              makeTicks: { kept.ticksForNewest() })
     }
 
@@ -226,6 +231,32 @@ final class ReceiverSoundTests: XCTestCase {
         XCTAssertEqual(ReceiverLine.opening(after: core, before: hd), OpeningSilence.afterAnotherFormat)
     }
 
+    /// TrueHD rides eight channels and every other format two: a TrueHD title after a Dolby Digital Plus
+    /// one on the same player ends the stream on a whole burst, gives its carrier back, and opens from
+    /// rest behind the eight-channel reset, on an output made for eight channels, the carrier asked in
+    /// its own order; back to Dolby Digital Plus the same way. Never one stream changing its shape.
+    func testATrackOfAnotherShapeEndsTheStreamAndOpensFromRestOnItsOwn() async {
+        let sound = sound()
+        let (asked, kept) = (asked, kept)
+        _ = await open(sound, Self.dolbyPlus)
+        sound.hold()
+        let toTrueHD = Task { await sound.open(Self.trueHD, source: ClipSource(), asked: asked) { kept.hear($0) } }
+        playOut(kept.outputs[0])
+        let verdict = await toTrueHD.value
+        XCTAssertEqual(verdict, .sends(.trueHD, SilentFrames.silence(for: .trueHD, sampleRate: 48_000, channels: 6)!))
+        XCTAssertEqual(steps(from: "output stopped"), ["output stopped", Self.givenBack, "reset 8", "active multichannel true",
+                                                       "channels 8", "channels 0", "carrier 192000 - true", "output 8"])
+        XCTAssertEqual(kept.outputs.count, 2)
+        XCTAssertEqual(kept.outputs[1].shape, .eightChannel)
+        sound.hold()
+        let back = Task { await sound.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { kept.hear($0) } }
+        playOut(kept.outputs[1])
+        _ = await back.value
+        XCTAssertEqual(Array(session.log.steps.suffix(5)), ["output stopped", Self.givenBack, "reset", "carrier 192000 2 true", "output"])
+        XCTAssertEqual(reset.runs, 3)
+        await close(sound)
+    }
+
     // MARK: - One word at a time
 
     /// The player goes while the reset runs: no stream opens behind it and the carrier is never asked;
@@ -297,7 +328,7 @@ final class ReceiverSoundTests: XCTestCase {
             let log = StepLog()
             let reset = FakeReset(log)
             let line = ReceiverLine(carrier: CarrierHold(session: FakeCarrierSession()), reset: reset,
-                                    makeOutput: { made.make(log) }, makeTicks: { made.ticksForNewest() })
+                                    makeOutput: { made.make(log, $0) }, makeTicks: { made.ticksForNewest() })
             let (first, second) = (ReceiverSound(line: line), ReceiverSound(line: line))
             let asked = asked
             _ = await first.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in }
@@ -352,7 +383,7 @@ final class ReceiverSoundTests: XCTestCase {
             let reset = FakeReset(log)
             let carrier = CarrierHold(session: FakeCarrierSession())
             let line = ReceiverLine(carrier: carrier, reset: reset,
-                                    makeOutput: { made.make(log) }, makeTicks: { made.ticksForNewest() })
+                                    makeOutput: { made.make(log, $0) }, makeTicks: { made.ticksForNewest() })
             let film = PassedThroughFilm(sound: ReceiverSound(line: line), soundLeavesByHDMI: { true },
                                          picture: { nil }, order: { _ in })
             let track = PassedThroughTrack(track: Self.dolbyPlus, format: .dolbyDigitalPlus, packets: ClipSource())
@@ -388,7 +419,7 @@ final class ReceiverSoundTests: XCTestCase {
         let told = Kept()
         let log = StepLog()
         let line = ReceiverLine(carrier: CarrierHold(session: FakeCarrierSession()), reset: FakeReset(log),
-                                makeOutput: { made.make(log) }, makeTicks: { made.ticksForNewest() })
+                                makeOutput: { made.make(log, $0) }, makeTicks: { made.ticksForNewest() })
         let (first, second) = (ReceiverSound(line: line), ReceiverSound(line: line))
         let asked = asked
         _ = await first.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { told.hear($0) }
@@ -559,7 +590,7 @@ final class ReceiverSoundTests: XCTestCase {
             let made = Kept()
             let log = StepLog()
             let sound = ReceiverSound(carrier: CarrierHold(session: FakeCarrierSession()), reset: FakeReset(log),
-                                      makeOutput: { made.make(log) }, makeTicks: { made.ticksForNewest() })
+                                      makeOutput: { made.make(log, $0) }, makeTicks: { made.ticksForNewest() })
             let asked = asked
             async let first = sound.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in }
             async let second = sound.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in }
@@ -750,9 +781,10 @@ final class ReceiverSoundTests: XCTestCase {
 }
 
 extension ReceiverSound {
-    /// A caller of a line of its own, on `carrier`, the reset on it, the renderer and its feed's timer.
+    /// A caller of a line of its own, on `carrier`, the reset on it, each stream's output for its shape and
+    /// its feed's timer.
     convenience init(carrier: CarrierHold, reset: (any ReceiverResetting)? = nil,
-                     makeOutput: @escaping @Sendable () -> any ReceiverOutput,
+                     makeOutput: @escaping @Sendable (Carrier) -> any ReceiverOutput,
                      makeTicks: @escaping @Sendable () -> any FeedTicks) {
         self.init(line: ReceiverLine(carrier: carrier, reset: reset, makeOutput: makeOutput, makeTicks: makeTicks))
     }
