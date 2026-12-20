@@ -82,4 +82,29 @@ final class ReceiverResetTests: XCTestCase {
         await reset(session).run(for: .eightChannel)
         XCTAssertFalse(session.log.steps.contains("channels 8"))
     }
+
+    /// The two-channel shape asks what `one-stream` asked, every step of the reset and the hold, on a
+    /// session that is idle (no channels read, no maximum): the two channels asked and cleared since it
+    /// reads another count, the silent Atmos, the rate, the settle, then the hold's one ask; and a
+    /// read-back of no channels is held, as `<= 2` held it.
+    func testTheTwoChannelShapeAsksExactlyWhatOneStreamAsked() async {
+        let session = FakeCarrierSession()
+        session.outputNumberOfChannels = 0
+        session.maximumOutputNumberOfChannels = 0
+        let carrier = CarrierHold(session: session)
+        await reset(session, carrier: carrier).run(for: .twoChannel)
+        XCTAssertEqual(carrier.hold(.twoChannel), .held)
+        XCTAssertEqual(session.log.steps, [
+            "active multichannel false",
+            "channels 0",
+            "channels 2",
+            "channels 0",
+            "atmos start",
+            "wait 4.0",
+            "atmos stop",
+            "carrier 192000 - false",
+            "wait 2.0",
+            "carrier 192000 2 true",
+        ])
+    }
 }

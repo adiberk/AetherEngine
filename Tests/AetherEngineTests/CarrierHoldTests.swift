@@ -149,4 +149,22 @@ final class CarrierHoldTests: XCTestCase {
         XCTAssertEqual(session.log.steps.count, asks, "nothing asked")
         XCTAssertEqual(carrier.hold(.twoChannel), .held)
     }
+
+    /// Held already at eight, a route change or the next track only reads the session back: nothing is
+    /// asked (an ask of eight moves the preference under live bursts and may post the route change that
+    /// asked); a session no longer at the carrier's channels, or off HDMI, is refused.
+    func testAHeldEightChannelCarrierIsReadBackNeverAskedAgain() {
+        let session = FakeCarrierSession()
+        let carrier = CarrierHold(session: session)
+        XCTAssertEqual(carrier.hold(.eightChannel), .held)
+        let asked = session.log.steps
+        XCTAssertEqual(carrier.hold(.eightChannel), .held)
+        XCTAssertEqual(session.log.steps, asked, "nothing asked again")
+        session.outputNumberOfChannels = 2
+        XCTAssertEqual(carrier.hold(.eightChannel), .refused(.outputRefused(sampleRate: 192_000, channels: 2)))
+        session.outputNumberOfChannels = 8
+        session.leavesByHDMI = false
+        XCTAssertEqual(carrier.hold(.eightChannel), .refused(.notHDMI))
+        XCTAssertEqual(session.log.steps, asked, "still nothing asked")
+    }
 }

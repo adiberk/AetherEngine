@@ -15,12 +15,12 @@ protocol ReceiverResetting: Sendable {
 /// plain multichannel sound (a DTS-HD film in Infuse decoded to six channels), and the session's rate
 /// asked away from 192 kHz and back (what closing and reopening an app that passes sound through does).
 ///
-/// It is upstream AetherEngine's stereo reset (`BitstreamOutput.prepare`, main 61750bd3), step for step
+/// For two channels it is upstream AetherEngine's stereo reset (`BitstreamOutput.prepare`, main 61750bd3), step for step
 /// as the probe played it while the owner listened: multichannel content off and the session active
 /// with no channel preference (two asked first when the session reads another count, as upstream's
 /// `settleOnTransportChannels` does), the silent Dolby Atmos clip the engine ships
 /// (`Resources/silent-atmos.mp4`) looped for `atmos` seconds and let go, the carrier's rate asked, then
-/// `settle` seconds. The stream opens behind it, its two channels asked with the carrier's hold.
+/// `settle` seconds. The stream opens behind it, its shape's channels asked with the carrier's hold.
 ///
 /// For the eight-channel shape it is upstream's eight-channel `prepare`: multichannel content on, the
 /// session active, eight asked and cleared (never past what the route offers), no silent Atmos

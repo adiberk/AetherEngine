@@ -520,7 +520,7 @@ final class ReceiverSoundTests: XCTestCase {
         let waits = HeldWaits(log)
         let made = Kept()
         let line = ReceiverLine(carrier: carrier, reset: ReceiverReset(carrier: carrier, clip: LoggedClip(log), wait: waits.wait),
-                                makeOutput: { made.make(log) }, makeTicks: { made.ticksForNewest() })
+                                makeOutput: { made.make(log, $0) }, makeTicks: { made.ticksForNewest() })
         let film = PassedThroughFilm(sound: ReceiverSound(line: line), soundLeavesByHDMI: { true }, picture: { nil }, order: { _ in })
         let engine = try AetherEngine()
         engine.passedThroughFilm = film
@@ -559,7 +559,7 @@ final class ReceiverSoundTests: XCTestCase {
         let waits = HeldWaits(log)
         let made = Kept()
         let line = ReceiverLine(carrier: carrier, reset: ReceiverReset(carrier: carrier, clip: LoggedClip(log), wait: waits.wait),
-                                makeOutput: { made.make(log) }, makeTicks: { made.ticksForNewest() })
+                                makeOutput: { made.make(log, $0) }, makeTicks: { made.ticksForNewest() })
         let (first, second) = (ReceiverSound(line: line), ReceiverSound(line: line))
         let asked = asked
         let opening = Task { await first.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in } }

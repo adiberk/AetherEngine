@@ -13,17 +13,6 @@ struct Carrier: Equatable, Sendable {
     static let rate = 192_000
     static let bits = 16
 
-    /// What the session is asked for the shape's channel count (`CarrierHold`).
-    enum ChannelPreference: Equatable, Sendable {
-        /// Asked with the rate and left in place: every clean count on the owner's soundbar was heard
-        /// that way, two asked and left (2026-12-17 to 19).
-        case kept
-        /// Asked, read back and cleared to no preference before the rate: upstream AetherEngine's eight
-        /// (issue 1302), which the one receiver that decoded it (a Samsung HW-Q990F) took only with no
-        /// preference left. The output keeps the count it was asked for once cleared.
-        case cleared
-    }
-
     /// What plays the shape's words untouched.
     enum Output: Equatable, Sendable {
         /// `AVSampleBufferAudioRenderer` on a synchronizer of its own (`RendererOutput`): two channels go
@@ -35,12 +24,14 @@ struct Carrier: Equatable, Sendable {
     }
 
     /// Two channels: every format but TrueHD (`PassthroughFormat.carrier`), as heard decoding on the
-    /// owner's soundbar.
-    static let twoChannel = Carrier(channels: 2, multichannelContent: false, channelPreference: .kept, atmosBeforeRate: true,
-                                    grantedChannels: 1...2, barredAfterAudioServerReset: false, output: .renderer)
+    /// owner's soundbar. Its asks are the ones heard there, unchanged.
+    static let twoChannel = Carrier(channels: 2, multichannelContent: false, readsMaximumFirst: false, clearsChannelPreference: false,
+                                    asksAgainWhileHeld: true, atmosBeforeRate: true,
+                                    grantedChannels: 0...2, barredAfterAudioServerReset: false, output: .renderer)
     /// Eight channels: TrueHD's standard carrier, one MAT frame every 20 ms. Upstream's way, never heard
     /// here (HomeTV's `docs/plans/truehd-eight-channel.md`).
-    static let eightChannel = Carrier(channels: 8, multichannelContent: true, channelPreference: .cleared, atmosBeforeRate: false,
+    static let eightChannel = Carrier(channels: 8, multichannelContent: true, readsMaximumFirst: true, clearsChannelPreference: true,
+                                      asksAgainWhileHeld: false, atmosBeforeRate: false,
                                       grantedChannels: 8...8, barredAfterAudioServerReset: true, output: .outputUnit)
 
     let channels: Int
@@ -49,12 +40,26 @@ struct Carrier: Equatable, Sendable {
     /// the route's maximum may stay at two (asking past it is the session's documented error, and the
     /// -50 an ask of eight got here with it off on 2026-12-18 is read that way, not proven).
     let multichannelContent: Bool
-    let channelPreference: ChannelPreference
+    /// Whether the route's maximum is read, from a session made active with the shape's multichannel
+    /// setting, before anything else is asked, and the shape refused with nothing asked past it (the
+    /// hold and the reset alike): eight, whose count is a separate ask a route may not allow. Two read
+    /// no maximum: their asks were heard working as they are, and an idle session may read none.
+    let readsMaximumFirst: Bool
+    /// Whether the hold asks the channels on their own, reads them back and clears the preference before
+    /// the rate (upstream's eight, which the one receiver that decoded it, a Samsung HW-Q990F, took only
+    /// with no preference left; the output keeps the count once cleared), rather than asking them with
+    /// the rate and leaving them (two, as every clean count on the owner's soundbar was heard).
+    let clearsChannelPreference: Bool
+    /// Whether a hold of the shape already held asks the session again: two asks the same values, which
+    /// changes nothing the output plays at; eight only reads the session back, since its ask moves the
+    /// channel preference under live bursts and may itself post the route change that asked again.
+    let asksAgainWhileHeld: Bool
     /// Whether the receiver's reset plays its silent Dolby Atmos before the rate (`ReceiverReset`): heard
     /// clearing a stuck output in front of two channels (2026-12-19); upstream sends eight with no such
     /// detour, as the Samsung needed.
     let atmosBeforeRate: Bool
-    /// The output channel counts a session holding the shape may read.
+    /// The output channel counts a session holding the shape may read (two: none to two, as `<= 2` was
+    /// heard accepting).
     let grantedChannels: ClosedRange<Int>
     /// Whether a reset of the system's audio service while the shape is held, or just after it was asked,
     /// refuses it until the app starts again: the service crashed under eight channels at 192 kHz on the

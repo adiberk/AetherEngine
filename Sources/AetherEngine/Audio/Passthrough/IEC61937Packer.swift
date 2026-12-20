@@ -21,10 +21,12 @@
 
 import Foundation
 
-/// Packs one compressed track into IEC 61937 data bursts for the two-channel 16-bit PCM carrier at
-/// 192 kHz (`Carrier.twoChannel`) (`PassthroughFormat`), as FFmpeg's `spdif` muxer packs them (IEC 61937-1 for the burst, -3
-/// for AC-3 and E-AC-3, -5 for DTS type IV, -9 for MAT), which the engine's FFmpeg build does not
-/// include; checked byte for byte against it. Dolby Digital is the one departure: its burst stands in
+/// Packs one compressed track (`PassthroughFormat`) into IEC 61937 data bursts, as FFmpeg's `spdif`
+/// muxer packs them (IEC 61937-1 for the burst, -3 for AC-3 and E-AC-3, -5 for DTS type IV, -9 for MAT),
+/// which the engine's FFmpeg build does not include; checked byte for byte against it. Dolby Digital,
+/// Plus and DTS are timed for the two-channel carrier (`Carrier.twoChannel`), the only one they ride;
+/// a TrueHD burst is a MAT frame, laid on the eight-channel carrier unit by unit (`TrueHDUnitLaying`,
+/// through `MATFramer` and `matBurst`), so the stream never packs TrueHD here. Dolby Digital is the one departure: its burst stands in
 /// a period four times the standard's, which FFmpeg's muxer has no option for.
 ///
 /// A burst is the preamble (Pa, Pb, the data type, the payload's length), the payload as 16-bit
