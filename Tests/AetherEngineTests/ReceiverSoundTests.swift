@@ -33,6 +33,14 @@ final class ReceiverSoundTests: XCTestCase {
         var twoAtOnce: Bool { lock.withLock { overlapped } }
         func hear(_ event: ReceiverSoundHeard) { lock.withLock { told.append(event) } }
         var heard: [ReceiverSoundHeard] { lock.withLock { told } }
+
+        /// One verdict, kept from the line's turn.
+        final class Answer: @unchecked Sendable {
+            private let lock = NSLock()
+            private var kept: StreamVerdict?
+            func set(_ verdict: StreamVerdict) { lock.withLock { kept = verdict } }
+            var value: StreamVerdict? { lock.withLock { kept } }
+        }
     }
 
     /// The receiver's reset as a fake: counts its runs, writes "reset" in the session's log, and waits
@@ -93,7 +101,7 @@ final class ReceiverSoundTests: XCTestCase {
     /// Closes the newest stream, its output played out.
     private func close(_ sound: ReceiverSound) async {
         guard let output = kept.outputs.last else { return }
-        let closing = Task { await sound.close() }
+        let closing = Task { await sound.close().value }
         playOut(output)
         await closing.value
     }
@@ -197,7 +205,7 @@ final class ReceiverSoundTests: XCTestCase {
         let gate = reset
         let closing = Task {
             gate.openGate()
-            await sound.close()
+            await sound.close().value
         }
         _ = await (opening.value, closing.value)
         XCTAssertEqual(kept.outputs.count, 0, "no stream")
@@ -234,7 +242,7 @@ final class ReceiverSoundTests: XCTestCase {
         _ = await open(sound, Self.dolbyPlus)
         for round in 0 ..< 50 {
             guard let playing = kept.outputs.last else { return XCTFail("round \(round): no stream") }
-            let closing = Task { await sound.close() }
+            let closing = Task { await sound.close().value }
             let opening = Task { await sound.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in } }
             playOut(playing)
             _ = await (closing.value, opening.value)
@@ -258,18 +266,15 @@ final class ReceiverSoundTests: XCTestCase {
             let (first, second) = (ReceiverSound(line: line), ReceiverSound(line: line))
             let asked = asked
             _ = await first.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in }
+            // Each word hands its turn over at its call: the order said is the order run.
+            let answered = Kept.Answer()
             let closing: Task<Void, Never>
-            let opening: Task<StreamVerdict, Never>
-            // Each word is said at its call, before its first suspension: the step is written just before.
-            let said = StepLog()
             if closeFirst {
-                closing = Task { said.add("close"); await first.close() }
-                eventually("the close said") { said.steps == ["close"] }
-                opening = Task { said.add("open"); return await second.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in } }
+                closing = first.close()
+                second.open(Self.dolbyPlus, source: ClipSource(), asked: asked, heard: { _ in }) { answered.set($0) }
             } else {
-                opening = Task { said.add("open"); return await second.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in } }
-                eventually("the open said") { said.steps == ["open"] }
-                closing = Task { said.add("close"); await first.close() }
+                second.open(Self.dolbyPlus, source: ClipSource(), asked: asked, heard: { _ in }) { answered.set($0) }
+                closing = first.close()
             }
             let firstOutput = made.outputs[0]
             eventually("the first stream played out") {
@@ -277,9 +282,9 @@ final class ReceiverSoundTests: XCTestCase {
                 made.tick()
                 return firstOutput.stopped
             }
-            let verdict = await opening.value
             await closing.value
-            XCTAssertEqual(verdict, .sends(.dolbyDigitalPlus, SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 48_000, channels: 6)!),
+            eventually("the second open answered") { answered.value != nil }
+            XCTAssertEqual(answered.value, .sends(.dolbyDigitalPlus, SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 48_000, channels: 6)!),
                            "close first: \(closeFirst)")
             XCTAssertEqual(reset.runs, 2, "close first: \(closeFirst): the second player's stream opens from rest")
             XCTAssertEqual(made.outputs.count, 2, "close first: \(closeFirst)")
@@ -288,7 +293,7 @@ final class ReceiverSoundTests: XCTestCase {
             XCTAssertFalse(made.twoAtOnce, "close first: \(closeFirst)")
             XCTAssertNotNil(second.counted, "the open stream is the second player's")
             XCTAssertNil(first.counted, "the first player's words reach no stream")
-            let closingSecond = Task { await second.close() }
+            let closingSecond = Task { await second.close().value }
             let secondOutput = made.outputs[1]
             eventually("the second stream played out") {
                 secondOutput.play(to: secondOutput.end)
@@ -296,6 +301,48 @@ final class ReceiverSoundTests: XCTestCase {
                 return secondOutput.stopped
             }
             await closingSecond.value
+        }
+    }
+
+    /// A film's load and the word that ends its stream, said back to back on the main actor, in every
+    /// order a test can force: the turns run in the order said, so no stream is left open behind the
+    /// player and the carrier is not held (the open once hopped through a task and reached the line after
+    /// the close, and opened a stream nobody would ever close).
+    @MainActor
+    func testALoadAndItsCloseSaidBackToBackLeaveNothingOpen() async {
+        enum Ending: CaseIterable { case close, outputLeft, decodedTitle, closeWhileTheResetRuns }
+        for ending in Ending.allCases {
+            let made = Kept()
+            let log = StepLog()
+            let reset = FakeReset(log)
+            let carrier = CarrierHold(session: FakeCarrierSession())
+            let line = ReceiverLine(carrier: carrier, reset: reset,
+                                    makeOutput: { made.make(log) }, makeTicks: { made.ticksForNewest() })
+            let film = PassedThroughFilm(sound: ReceiverSound(line: line), soundLeavesByHDMI: { true },
+                                         picture: { nil }, order: { _ in })
+            let track = PassedThroughTrack(track: Self.dolbyPlus, format: .dolbyDigitalPlus, packets: ClipSource())
+            if ending == .closeWhileTheResetRuns { reset.shutGate() }
+            film.load(track, asked: asked)
+            switch ending {
+            case .close: film.close()
+            case .outputLeft: film.outputLeft()
+            case .decodedTitle: film.loadDecoded()
+            case .closeWhileTheResetRuns:
+                eventually("the reset running") { reset.runs == 1 }
+                film.close()
+                reset.openGate()
+            }
+            // A later caller's close is a turn behind every word said so far.
+            await ReceiverSound(line: line).close().value
+            for output in made.outputs {
+                eventually("\(ending): played out") {
+                    output.play(to: output.end)
+                    made.tick()
+                    return output.stopped
+                }
+            }
+            XCTAssertTrue(made.outputs.allSatisfy(\.stopped), "\(ending): a stream left open behind the player")
+            XCTAssertFalse(carrier.isHeld, "\(ending): the carrier left held")
         }
     }
 
@@ -313,7 +360,7 @@ final class ReceiverSoundTests: XCTestCase {
             guard made.outputs.count == 1 else {
                 return XCTFail("round \(round): \(made.outputs.count) streams for two opens at once")
             }
-            let closing = Task { await sound.close() }
+            let closing = Task { await sound.close().value }
             eventually("stopped") {
                 made.outputs[0].play(to: made.outputs[0].end)
                 made.tick()
@@ -385,7 +432,7 @@ final class ReceiverSoundTests: XCTestCase {
     func testACloseEndsEvenWhenTheOutputsClockHasStopped() async {
         let sound = sound()
         _ = await open(sound, Self.dolbyPlus)
-        let closing = Task { await sound.close() }
+        let closing = Task { await sound.close().value }
         eventually("closed", within: ReceiverSound.closeWithin + 3) { kept.outputs[0].stopped }
         await closing.value
     }
@@ -432,5 +479,69 @@ final class ReceiverSoundTests: XCTestCase {
         XCTAssertEqual(Int64(first.start), Carrier.frames(CMTimeAdd(start, offset)))
         await close(sound)
         XCTAssertNil(sound.pictureClock)
+    }
+
+    /// The track of `passthrough-eac3.mka`, its packets a burst apart.
+    private static func clipSource() throws -> ClipSource {
+        let packets = try PassthroughClip.packets(PassthroughClip.url("passthrough-eac3.mka"))
+        return ClipSource(packets.enumerated().map { (Int64($0.offset) * 6144, $0.element) })
+    }
+
+    /// Closes `sound`'s stream and opens it again from rest (away and back, a decoded title then a
+    /// passed-through one), runs from the film's start where nothing is lost, plays a second of it.
+    private func reopenAndPlay(_ sound: ReceiverSound, _ source: ClipSource) async throws -> (BurstReader, start: Int64, silent: Data) {
+        await close(sound)
+        _ = await open(sound, Self.dolbyPlus, source: source)
+        let output = try XCTUnwrap(kept.outputs.last)
+        let start = try XCTUnwrap(sound.losesNothingFrom)
+        sound.run(film: .zero, atHostTime: start)
+        for clock in stride(from: Int64(0), through: Carrier.frames(start) + Carrier.frames(1.0), by: 9_000) {
+            output.play(to: clock)
+            kept.tick()
+        }
+        let reader = BurstReader(output.carrier)
+        let silent = try XCTUnwrap(reader.bursts.last { $0.start < Int(Carrier.frames(start)) }?.payload)
+        return (reader, Carrier.frames(start), silent)
+    }
+
+    /// A film whose stream closes and opens again keeps its lip sync: it goes only with the film.
+    func testTheLipSyncStandsAcrossACloseAndTheNextOpen() async throws {
+        let sound = sound()
+        let source = try Self.clipSource()
+        let offset = CMTime(seconds: 0.1, preferredTimescale: CMTimeScale(Carrier.rate))
+        _ = await open(sound, Self.dolbyPlus, source: source)
+        sound.setLipSync(offset)
+        let (reader, start, silent) = try await reopenAndPlay(sound, source)
+        let first = try XCTUnwrap(reader.bursts.first { $0.payload != silent && $0.start >= Int(start) - 1 })
+        XCTAssertEqual(Int64(first.start), start + Carrier.frames(offset), "the lip sync lost at the close")
+        await close(sound)
+    }
+
+    /// A film whose stream closes and opens again stays muted: the mute goes only with the film.
+    func testTheMuteStandsAcrossACloseAndTheNextOpen() async throws {
+        let sound = sound()
+        let source = try Self.clipSource()
+        _ = await open(sound, Self.dolbyPlus, source: source)
+        sound.mute(true)
+        let (reader, _, silent) = try await reopenAndPlay(sound, source)
+        XCTAssertEqual(reader.bursts.filter { $0.payload != silent }.count, 0, "the mute lost at the close")
+        await close(sound)
+    }
+}
+
+extension ReceiverSound {
+    /// A caller of a line of its own, on `carrier`, the reset on it, the renderer and its feed's timer.
+    convenience init(carrier: CarrierHold, reset: (any ReceiverResetting)? = nil,
+                     makeOutput: @escaping @Sendable () -> any ReceiverOutput,
+                     makeTicks: @escaping @Sendable () -> any FeedTicks) {
+        self.init(line: ReceiverLine(carrier: carrier, reset: reset, makeOutput: makeOutput, makeTicks: makeTicks))
+    }
+
+    /// The verdict, awaited: the turn is handed over as this starts.
+    func open(_ track: PassthroughTrack, source: any TrackSource, asked: AudioPassthrough,
+              heard: @escaping @Sendable (ReceiverSoundHeard) -> Void) async -> StreamVerdict {
+        await withCheckedContinuation { answer in
+            open(track, source: source, asked: asked, heard: heard) { answer.resume(returning: $0) }
+        }
     }
 }

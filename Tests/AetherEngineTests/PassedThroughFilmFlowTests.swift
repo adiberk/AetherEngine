@@ -92,7 +92,7 @@ struct PassedThroughFilmFlowTests {
         rig.picture(at: 0)
         await rig.play(1.5)
 
-        let closing = Task { await rig.film.close() }
+        let closing = Task { await rig.film.close().value }
         while !rig.output.stopped {
             rig.clock = rig.output.end
             rig.output.play(to: rig.clock)

@@ -115,12 +115,12 @@ final class PassedThroughFilm {
         seeking = false
         current = (track, asked)
         decodedForTheRoute = false
-        Task { @MainActor [sound] in
-            let verdict = await sound.open(track.track, source: track.packets, asked: asked) { [weak self] heard in
-                Task { @MainActor in self?.heard(heard, title: this) }
-            }
-            self.opened(verdict, format: track.format, title: this)
-        }
+        let format = track.format
+        sound.open(track.track, source: track.packets, asked: asked, heard: { [weak self] heard in
+            Task { @MainActor in self?.heard(heard, title: this) }
+        }, answer: { [weak self] verdict in
+            Task { @MainActor in self?.opened(verdict, format: format, title: this) }
+        })
     }
 
     /// A title with nothing passed through is loading: a stream still open from the last one ends on a
@@ -131,8 +131,9 @@ final class PassedThroughFilm {
         running = false
         phase = .closing
         current = nil
-        Task { @MainActor [sound] in
-            await sound.close()
+        let closed = sound.close()
+        Task { @MainActor in
+            await closed.value
             guard self.title == this, self.phase == .closing else { return }
             self.phase = .none
             self.playWanted()
@@ -242,7 +243,7 @@ final class PassedThroughFilm {
         title += 1
         phase = .away
         running = false
-        Task { @MainActor [sound] in await sound.close() }
+        sound.close()
     }
 
     /// The output is ours again (back in front, the interruption over): the title opens again from rest,
@@ -264,8 +265,10 @@ final class PassedThroughFilm {
         playWaits = false
     }
 
-    /// The player goes: the stream ends on a whole burst and the carrier is given back.
-    func close() async {
+    /// The player goes: the stream ends on a whole burst and the carrier is given back; the turn that
+    /// does it, said at once, for whoever must wait for it.
+    @discardableResult
+    func close() -> Task<Void, Never> {
         title += 1
         running = false
         playWaits = false
@@ -274,7 +277,7 @@ final class PassedThroughFilm {
         phase = .none
         current = nil
         decodedForTheRoute = false
-        await sound.close()
+        return sound.close()
     }
 
     /// The host's periodic tick: every `driftEvery` while the film plays, how far the picture is from

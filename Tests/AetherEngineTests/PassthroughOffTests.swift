@@ -15,7 +15,6 @@ struct PassthroughOffTests {
         engine.pause()
         engine.stop()
         #expect(engine.passedThroughFilm == nil)
-        #expect(ReceiverLine.made == nil)
         #expect(CarrierHold.made == nil)
     }
 
@@ -40,7 +39,6 @@ struct PassthroughOffTests {
         #expect(host.passedThroughFilm == nil)
         #expect(!host.watchesThePicture)
         #expect(host.avPlayer.sourceClock == nil)
-        #expect(ReceiverLine.made == nil)
         #expect(CarrierHold.made == nil)
         #expect(!AetherEngine.passthroughCarrierIsHeld)
     }

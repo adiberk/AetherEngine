@@ -14,7 +14,7 @@ struct PassedThroughFilmTests {
     final class FakeSound: PassedThroughSound, @unchecked Sendable {
         private let lock = NSLock()
         private var _words: [String] = []
-        private var answers: [CheckedContinuation<StreamVerdict, Never>] = []
+        private var answers: [@Sendable (StreamVerdict) -> Void] = []
         private var _heard: (@Sendable (ReceiverSoundHeard) -> Void)?
 
         var words: [String] { lock.withLock { _words } }
@@ -22,18 +22,17 @@ struct PassedThroughFilmTests {
         private func say(_ word: String) { lock.withLock { _words.append(word) } }
 
         func open(_ track: PassthroughTrack, source: any TrackSource, asked: AudioPassthrough,
-                  heard: @escaping @Sendable (ReceiverSoundHeard) -> Void) async -> StreamVerdict {
+                  heard: @escaping @Sendable (ReceiverSoundHeard) -> Void,
+                  answer: @escaping @Sendable (StreamVerdict) -> Void) {
             say("open")
-            return await withCheckedContinuation { answer in
-                lock.withLock {
-                    _heard = heard
-                    answers.append(answer)
-                }
+            lock.withLock {
+                _heard = heard
+                answers.append(answer)
             }
         }
         /// The oldest open waiting gets `verdict`.
         func answer(_ verdict: StreamVerdict) {
-            lock.withLock { answers.removeFirst() }.resume(returning: verdict)
+            lock.withLock { answers.removeFirst() }(verdict)
         }
         /// The sound says `heard` to the last open's listener.
         func tell(_ heard: ReceiverSoundHeard) { lock.withLock { _heard }?(heard) }
@@ -49,7 +48,10 @@ struct PassedThroughFilmTests {
         func film(atHostTime hostTime: CMTime) -> CMTime? { nil }
         var counted: ReceiverStream.Counters? { nil }
         func outputChanged() { say("outputChanged") }
-        func close() async { say("close") }
+        func close() -> Task<Void, Never> {
+            say("close")
+            return Task {}
+        }
     }
 
     /// The film, its fake sound, the picture as the test sets it, the orders.
@@ -185,7 +187,7 @@ struct PassedThroughFilmTests {
     @Test("The player going closes the stream")
     func closeCloses() async throws {
         let rig = try await Self.playing()
-        await rig.film.close()
+        await rig.film.close().value
         #expect(rig.sound.words == ["open", "close"])
     }
 

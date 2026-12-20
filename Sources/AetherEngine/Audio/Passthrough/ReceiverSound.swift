@@ -6,8 +6,10 @@ import CoreMedia
 /// receiver (the verdict, the reset, the carrier, the stream, its opening, keeping it open between
 /// titles, the lip-sync offset) is the sound's.
 ///
-/// Every word is taken in the order said. `open`, `close` and `outputChanged` change what plays and run one at a time, each to its end (a reset, a stream ending on a whole burst)
-/// before the next; `run`, `hold`, `mute` and `setLipSync` go to the stream at once. Heard, on a queue
+/// Every word is taken in the order said. `open`, `close` and `outputChanged` change what plays: each is
+/// handed over as a turn at the call (so the order said is the order they run in), and each runs to its
+/// end (a reset, a stream ending on a whole burst) before the next; `run`, `hold`, `mute` and
+/// `setLipSync` go to the stream at once. Heard, on a queue
 /// of the sound's own: the opening is over, and "this title goes to decoded sound at its place", with
 /// why. A source that runs dry is the stream's to count and log: its line lays the track again, in step,
 /// as soon as the source has it.
@@ -18,10 +20,11 @@ protocol PassedThroughSound: AnyObject, Sendable {
     /// opens from rest always opens behind the receiver's reset (`ReceiverReset`), before the carrier
     /// is asked, while the sound leaves by HDMI; a track that decodes anyway never runs it. Refused, a stream kept open from the last title has ended on a
     /// whole burst and the carrier is given back before this returns, so decoded sound may start at
-    /// once. A `close` said while it waits on the reset means no stream opens, and the answer is for a
-    /// player already gone.
+    /// once. A `close` said after it means no stream opens, and the answer is for a player already gone.
+    /// `answer` hears the verdict once the turn has run.
     func open(_ track: PassthroughTrack, source: any TrackSource, asked: AudioPassthrough,
-              heard: @escaping @Sendable (ReceiverSoundHeard) -> Void) async -> StreamVerdict
+              heard: @escaping @Sendable (ReceiverSoundHeard) -> Void,
+              answer: @escaping @Sendable (StreamVerdict) -> Void)
     /// The film is at `film` at `hostTime` (a start, a resume, a seek's landing). A run whose host time
     /// is earlier than `losesNothingFrom` loses the difference, laid as silence and counted.
     func run(film: CMTime, atHostTime hostTime: CMTime)
@@ -47,8 +50,8 @@ protocol PassedThroughSound: AnyObject, Sendable {
     /// is given back, and the title goes to decoded sound.
     func outputChanged()
     /// The player goes: the stream ends on a whole burst (at once past `closeWithin`), then the carrier
-    /// is given back.
-    func close() async
+    /// is given back; the turn, for whoever must wait for it to end.
+    @discardableResult func close() -> Task<Void, Never>
 }
 
 /// What a host hears from a passed-through title's sound.
@@ -79,17 +82,13 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
         caller = line.newCaller()
     }
 
-    /// A caller of a line of its own, on `carrier`, the reset on it, the renderer and its feed's timer:
-    /// the device's unless a test gives its own.
-    convenience init(carrier: CarrierHold, reset: (any ReceiverResetting)? = nil,
-                     makeOutput: @escaping @Sendable () -> any ReceiverOutput = { RendererOutput() },
-                     makeTicks: @escaping @Sendable () -> any FeedTicks = { TimerTicks() }) {
-        self.init(line: ReceiverLine(carrier: carrier, reset: reset, makeOutput: makeOutput, makeTicks: makeTicks))
-    }
+    /// Its film has gone: what the line kept for it goes, after every turn it said.
+    deinit { line.forget(caller) }
 
     func open(_ track: PassthroughTrack, source: any TrackSource, asked: AudioPassthrough,
-              heard: @escaping @Sendable (ReceiverSoundHeard) -> Void) async -> StreamVerdict {
-        await line.open(track, source: source, asked: asked, heard: heard, caller: caller)
+              heard: @escaping @Sendable (ReceiverSoundHeard) -> Void,
+              answer: @escaping @Sendable (StreamVerdict) -> Void) {
+        line.open(track, source: source, asked: asked, heard: heard, caller: caller, answer: answer)
     }
     func run(film: CMTime, atHostTime hostTime: CMTime) { line.run(film: film, atHostTime: hostTime, caller: caller) }
     func hold() { line.hold(caller: caller) }
@@ -100,7 +99,7 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
     func film(atHostTime hostTime: CMTime) -> CMTime? { line.film(atHostTime: hostTime, caller: caller) }
     var counted: ReceiverStream.Counters? { line.stream(of: caller)?.counted }
     func outputChanged() { line.outputChanged(caller: caller) }
-    func close() async { await line.close(caller: caller) }
+    func close() -> Task<Void, Never> { line.close(caller: caller) }
 }
 
 /// The process's one receiver line: the one owner of everything the receiver hears from us, in one
@@ -113,10 +112,11 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
 /// seek, a stall, the next title and another track; another caller's open ends it on a whole burst,
 /// gives the carrier back and opens from rest behind the reset, by rule, so a rate asked away and back
 /// and whatever else the receiver heard between players never matter. A caller's close ends only its
-/// own stream, and cancels only its own open still waiting on the reset, so the order a close and
-/// another caller's open are said in never decides what plays. Its changes are turns (`TurnLine`), each
-/// run to its end before the next, so two streams never play at once and the carrier is never given
-/// back while one plays. `OpeningSilence` is read here and nowhere else.
+/// own stream, and cancels only its own opens said before it, so the order a close and another caller's
+/// open are said in never decides what plays. Its changes are turns (`TurnLine`), handed over at the
+/// call, so the order said is the order run, and each run to its end before the next, so two streams
+/// never play at once and the carrier is never given back while one plays. `OpeningSilence` is read
+/// here and nowhere else.
 final class ReceiverLine: @unchecked Sendable {
     /// The stream open now, whose it is, what it carries, and who hears it.
     private struct Opened {
@@ -128,22 +128,9 @@ final class ReceiverLine: @unchecked Sendable {
         var heard: @Sendable (ReceiverSoundHeard) -> Void
     }
 
-    private static let making = NSLock()
-    nonisolated(unsafe) private static var one: ReceiverLine?
-
     /// The process's line, made at the first use of passthrough (never while it is off), on the
     /// process's carrier.
-    static var shared: ReceiverLine {
-        making.withLock {
-            if let one { return one }
-            let made = ReceiverLine(carrier: .shared)
-            one = made
-            return made
-        }
-    }
-
-    /// The process's line if passthrough has made it.
-    static var made: ReceiverLine? { making.withLock { one } }
+    static let shared = ReceiverLine(carrier: .shared)
 
     private let carrier: CarrierHold
     private let reset: any ReceiverResetting
@@ -160,8 +147,11 @@ final class ReceiverLine: @unchecked Sendable {
     private var callers = 0
     private var lipSync: [Int: CMTime] = [:]
     private var muted: Set<Int> = []
-    /// Counts each caller's closes, so its open that waited on the reset across one opens nothing.
-    private var closesSaid: [Int: Int] = [:]
+    /// Numbers the opens in the order said.
+    private var opensSaid = 0
+    /// For each caller, the last open said before its last close: an open of that caller numbered no
+    /// higher opens nothing, though its turn comes after the close was said (behind the reset, say).
+    private var closedThrough: [Int: Int] = [:]
 
     init(carrier: CarrierHold, reset: (any ReceiverResetting)? = nil,
          makeOutput: @escaping @Sendable () -> any ReceiverOutput = { RendererOutput() },
@@ -182,13 +172,15 @@ final class ReceiverLine: @unchecked Sendable {
     // MARK: - What a caller says
 
     func open(_ track: PassthroughTrack, source: any TrackSource, asked: AudioPassthrough,
-              heard: @escaping @Sendable (ReceiverSoundHeard) -> Void, caller: Int) async -> StreamVerdict {
+              heard: @escaping @Sendable (ReceiverSoundHeard) -> Void, caller: Int,
+              answer: @escaping @Sendable (StreamVerdict) -> Void) {
         let sent = asked.trackVerdict(for: track)
-        let closes = lock.withLock { closesSaid[caller, default: 0] }
-        return await withCheckedContinuation { (answer: CheckedContinuation<StreamVerdict, Never>) in
-            turns.take { [self] in
-                answer.resume(returning: await opening(sent, source: source, heard: heard, caller: caller, closesWhenSaid: closes))
-            }
+        let number = lock.withLock { () -> Int in
+            opensSaid += 1
+            return opensSaid
+        }
+        turns.take { [self] in
+            answer(await opening(sent, source: source, heard: heard, caller: caller, number: number))
         }
     }
 
@@ -230,15 +222,35 @@ final class ReceiverLine: @unchecked Sendable {
         }
     }
 
-    func close(caller: Int) async {
-        lock.withLock { closesSaid[caller, default: 0] += 1 }
-        await turns.take { [self] in await closing(caller) }.value
+    func close(caller: Int) -> Task<Void, Never> {
+        lock.withLock { closedThrough[caller] = opensSaid }
+        return turns.take { [self] in await closing(caller) }
+    }
+
+    /// `caller` has gone: what is kept for it goes, after every turn it said.
+    func forget(_ caller: Int) {
+        turns.take { [self] in
+            lock.withLock {
+                lipSync[caller] = nil
+                muted.remove(caller)
+                closedThrough[caller] = nil
+            }
+        }
+    }
+
+    /// Whether `caller` closed after its open numbered `number` was said.
+    private func closed(after number: Int, caller: Int) -> Bool {
+        lock.withLock { closedThrough[caller].map { $0 >= number } ?? false }
     }
 
     // MARK: - The turns
 
     private func opening(_ sent: StreamVerdict, source: any TrackSource, heard: @escaping @Sendable (ReceiverSoundHeard) -> Void,
-                         caller: Int, closesWhenSaid: Int) async -> StreamVerdict {
+                         caller: Int, number: Int) async -> StreamVerdict {
+        guard !closed(after: number, caller: caller) else {
+            EngineLog.emit("[Passthrough] an open said before its player's close: nothing opens", category: .engine)
+            return sent
+        }
         guard case .sends(let format, let silence) = sent else {
             if let kept = take() {
                 await finish(kept)
@@ -264,7 +276,7 @@ final class ReceiverLine: @unchecked Sendable {
         }
         if carrier.leavesByHDMI {
             await reset.run()
-            guard lock.withLock({ closesSaid[caller, default: 0] == closesWhenSaid }) else {
+            guard !closed(after: number, caller: caller) else {
                 EngineLog.emit("[Passthrough] closed while the receiver's reset ran: no stream opens", category: .engine)
                 giveBackCarrier("no stream opened behind the reset")
                 return sent
@@ -279,11 +291,7 @@ final class ReceiverLine: @unchecked Sendable {
     }
 
     private func closing(_ caller: Int) async {
-        lock.withLock {
-            lipSync[caller] = nil
-            muted.remove(caller)
-        }
-        guard lock.withLock({ opened?.caller == caller }), let ended = take() else { return }
+        guard let ended = take(ifCaller: caller) else { return }
         await finish(ended)
         giveBackCarrier("the player went")
     }
@@ -346,7 +354,7 @@ final class ReceiverLine: @unchecked Sendable {
     }
 
     private func stopAndGiveBack(_ current: Opened, _ why: String) {
-        guard let ended = take(), ended.number == current.number else { return }
+        guard let ended = take(ifNumber: current.number) else { return }
         ended.stream.closeNow()
         giveBackCarrier(why)
     }
@@ -358,9 +366,12 @@ final class ReceiverLine: @unchecked Sendable {
         carrier.giveBack()
     }
 
-    private func take() -> Opened? {
+    /// The stream open now, taken off the line: any, or only the one numbered `number`, or only
+    /// `caller`'s.
+    private func take(ifNumber number: Int? = nil, ifCaller caller: Int? = nil) -> Opened? {
         lock.withLock {
-            let current = opened
+            guard let current = opened, number.map({ $0 == current.number }) ?? true,
+                  caller.map({ $0 == current.caller }) ?? true else { return nil }
             opened = nil
             return current
         }

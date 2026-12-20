@@ -114,7 +114,7 @@ struct SoftwarePassedThroughFlowTests {
         #expect(counted.runLost == 0, "a start the sound lost some of: \(counted.summary)")
         #expect(counted.late == 0 && counted.thin == 0 && counted.dry == 0, "\(counted.summary)")
         host.stop()
-        await rig.film.close()
+        await rig.film.close().value
 
         let read = BurstReader(rig.output.carrier)
         #expect(read.faults.isEmpty, "\(read.faults.prefix(5))")

@@ -39,18 +39,17 @@ extension AetherEngine {
     }
 
     /// The player goes (a final stop): the film is let go at once, so a load right after makes its own,
-    /// and its stream ends on a whole burst and the carrier is given back on the process's one line,
-    /// before any later open of another film (`ReceiverLine`).
+    /// and its close is said at once: its stream ends on a whole burst and the carrier is given back on
+    /// the process's one line before any open said after it (`ReceiverLine`).
     func closePassedThroughFilm() {
-        guard let film = detachPassedThroughFilm() else { return }
-        Task { await film.close() }
+        detachPassedThroughFilm()?.close()
     }
 
     /// The stream ends on a whole burst, the carrier is given back and the film goes: at a final stop,
     /// and before a title whose sound an audio-only host plays. A title with a picture after that opens
     /// a new one, from rest.
     func endPassedThroughFilm() async {
-        await detachPassedThroughFilm()?.close()
+        await detachPassedThroughFilm()?.close().value
     }
 
     private func detachPassedThroughFilm() -> PassedThroughFilm? {
