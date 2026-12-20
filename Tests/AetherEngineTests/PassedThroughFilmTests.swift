@@ -311,6 +311,20 @@ struct PassedThroughFilmTests {
         #expect(rig.sound.words == ["open", "run 0.0@100.0", "hold", "run 60.0@104.0"])
     }
 
+    @Test("The engine's seek holds the sound where it begins: a picture moving at the old place before the host hears of it runs nothing")
+    func theEnginesSeekHoldsWhereItBegins() async throws {
+        let rig = try await Self.playing()
+        rig.film.pictureMoved(Self.at(0, host: 100), road: "the test")
+        let engine = try AetherEngine()
+        engine.passedThroughFilm = rig.film
+        engine.state = .playing
+        await engine.seek(to: 30)
+        rig.reading = Self.at(5, host: 105)
+        rig.film.tick()
+        #expect(rig.sound.words == ["open", "run 0.0@100.0", "hold"], "the old place ran during the seek")
+        engine.passedThroughFilm = nil
+    }
+
     @Test("A stream opened again under a moving picture puts the picture on its clock and runs the track from it")
     func backUnderAMovingPicture() async throws {
         let rig = try await Self.playing()

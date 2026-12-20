@@ -6792,6 +6792,10 @@ public final class AetherEngine: ObservableObject {
         closeSeekTicket(&programmaticSeekTicket, with: .superseded)
         programmaticSeekTicket = beginSeekTicket(origin: .programmatic, target: target)
         setProgrammaticSeek(inFlight: true, target: target)
+        // A passed-through title's sound holds here, before this seek's first wait: the host hears of
+        // the seek only after the waits below, and a picture moving at the old place meanwhile (a play
+        // said with the skip) ran the track from there (heard 2026-12-20, four skips, one 257 ms long).
+        passedThroughFilm?.seekAsked()
         // Capture loadGeneration so the live finalize can detect a concurrent stop()/load()/zap
         // (which bumps loadGeneration in stopInternal but leaves seekGeneration untouched), matching
         // the VOD guard below. Without it a superseded live seek writes clock/state onto a torn-down session.
