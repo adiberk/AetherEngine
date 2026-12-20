@@ -16,6 +16,8 @@ struct PassedThroughFilmTests {
         private var _words: [String] = []
         private var answers: [@Sendable (StreamVerdict) -> Void] = []
         private var _heard: (@Sendable (ReceiverSoundHeard) -> Void)?
+        private var closesHeld = false
+        private var closesWaiting: [CheckedContinuation<Void, Never>] = []
 
         var words: [String] { lock.withLock { _words } }
         var opensWaiting: Int { lock.withLock { answers.count } }
@@ -48,9 +50,27 @@ struct PassedThroughFilmTests {
         func film(atHostTime hostTime: CMTime) -> CMTime? { nil }
         var counted: ReceiverStream.Counters? { nil }
         func outputChanged() { say("outputChanged") }
+        /// A close said from now on ends only when `letClosesEnd` is said.
+        func holdCloses() { lock.withLock { closesHeld = true } }
+        func letClosesEnd() {
+            let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+                closesHeld = false
+                defer { closesWaiting = [] }
+                return closesWaiting
+            }
+            waiting.forEach { $0.resume() }
+        }
         func close() -> Task<Void, Never> {
             say("close")
-            return Task {}
+            return Task {
+                await withCheckedContinuation { (ended: CheckedContinuation<Void, Never>) in
+                    let waits = lock.withLock { () -> Bool in
+                        if closesHeld { closesWaiting.append(ended) }
+                        return closesHeld
+                    }
+                    if !waits { ended.resume() }
+                }
+            }
         }
     }
 
@@ -210,6 +230,26 @@ struct PassedThroughFilmTests {
         engine.stop()
         #expect(engine.passedThroughFilm == nil, "a load right after would take the film being closed")
         try await waitFor { rig.sound.words.last == "close" }
+    }
+
+    @Test("The player's awaited end returns once its stream has ended and the carrier is given back, not before")
+    func theAwaitedEndWaitsForTheSound() async throws {
+        let rig = try await Self.playing()
+        let engine = try AetherEngine()
+        engine.passedThroughFilm = rig.film
+        rig.sound.holdCloses()
+        final class Ended { var yes = false }
+        let ended = Ended()
+        let ending = Task { @MainActor in
+            await engine.end()
+            ended.yes = true
+        }
+        try await waitFor { rig.sound.words.last == "close" }
+        #expect(!ended.yes, "the end returned with the stream still ending")
+        rig.sound.letClosesEnd()
+        await ending.value
+        #expect(ended.yes)
+        #expect(engine.passedThroughFilm == nil)
     }
 
     @Test("A passed-through title's item loads and buffers while its play waits for the opening: only the motion waits")

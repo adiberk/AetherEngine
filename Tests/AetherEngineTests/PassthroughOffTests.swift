@@ -9,11 +9,12 @@ import Testing
 struct PassthroughOffTests {
     @MainActor
     @Test("a title's play, pause and stop make no film and no carrier")
-    func nothingOfPassthroughIsMade() throws {
+    func nothingOfPassthroughIsMade() async throws {
         let engine = try AetherEngine()
         engine.play()
         engine.pause()
         engine.stop()
+        await engine.end()
         #expect(engine.passedThroughFilm == nil)
         #expect(CarrierHold.made == nil)
     }

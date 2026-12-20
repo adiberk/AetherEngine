@@ -41,7 +41,8 @@ extension AetherEngine {
     /// The player goes (a final stop): the film is let go at once, so a load right after makes its own,
     /// and its close is said at once: its stream ends on a whole burst and the carrier is given back on
     /// the process's one line before any open said after it (`ReceiverLine`).
-    func closePassedThroughFilm() {
+    @discardableResult
+    func closePassedThroughFilm() -> Task<Void, Never>? {
         detachPassedThroughFilm()?.close()
     }
 

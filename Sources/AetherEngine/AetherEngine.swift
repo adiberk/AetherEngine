@@ -7452,6 +7452,18 @@ public final class AetherEngine: ObservableObject {
         nextLoadRequestsInPlaceItemHandover = true
     }
 
+    /// Ends playback for good: `stop()` as a final teardown, returning once a passed-through title's
+    /// stream has ended on a whole burst and the engine has given the carrier back
+    /// (`passthroughCarrierIsHeld` false), so whatever the app plays next (another engine's channel, a
+    /// preview, a decoded film) never plays into it, and the device's channels may be put back. Within
+    /// `2 × 0.2 s + 1 s` of the call, more only behind a receiver reset still running for an open said
+    /// before it. With passthrough never asked it is `stop()`, returns at once and makes nothing.
+    public func end() async {
+        let closing = closePassedThroughFilm()
+        stop()
+        await closing?.value
+    }
+
     public func stop(resetDisplayCriteria: Bool = true, finalTeardown: Bool? = nil) {
         if finalTeardown ?? resetDisplayCriteria { closePassedThroughFilm() } else { passedThroughFilmNextTitle() }
         cancelPendingAudioSelection()
