@@ -2934,6 +2934,9 @@ extension AetherEngine {
                 category: .engine
             )
             activeAudioTrackIndex = previousAudioIndex
+            // Playback stopped: a passed-through title's stream ends and the carrier is given back, rather
+            // than standing open in silence until the player is left.
+            closePassedThroughFilm()
             publishError(.audioTrackSwitchFailed, "Audio track switch failed: \(error.localizedDescription)", underlying: error)
             return error
         }
