@@ -239,6 +239,36 @@ struct PassedThroughFilmTests {
         #expect(rig.sound.words == ["open", "run 2.0@102.0"])
     }
 
+    @Test("After a pause no road runs the track, though the picture's rate reads 1 a moment longer, until a play is asked")
+    func aPauseStandsAgainstALateRate() async throws {
+        let rig = try await Self.playing()
+        rig.film.pictureMoved(Self.at(0, host: 100), road: "the test")
+        rig.film.pauseAsked()
+        rig.reading = Self.at(5, host: 105)
+        rig.film.tick()
+        rig.film.pictureMayMove(road: "the player playing")
+        rig.film.pictureMoved(Self.at(5, host: 105), road: "the test")
+        #expect(rig.sound.words == ["open", "run 0.0@100.0", "hold"], "the track ran through the pause")
+        #expect(rig.film.playAsked())
+        rig.reading = Self.at(5, host: 106)
+        rig.film.tick()
+        #expect(rig.sound.words == ["open", "run 0.0@100.0", "hold", "run 5.0@106.0"])
+    }
+
+    @Test("A seek holds, and no reading taken before it lands runs the track: it runs from where it lands")
+    func aSeekRunsOnlyFromItsLanding() async throws {
+        let rig = try await Self.playing()
+        rig.film.pictureMoved(Self.at(0, host: 100), road: "the test")
+        rig.film.seekAsked()
+        rig.reading = Self.at(3, host: 103)
+        rig.film.tick()
+        rig.film.pictureMoved(Self.at(3, host: 103), road: "the test")
+        #expect(rig.sound.words == ["open", "run 0.0@100.0", "hold"], "a reading from before the seek ran the track")
+        rig.reading = Self.at(60, host: 104)
+        rig.film.seekLanded()
+        #expect(rig.sound.words == ["open", "run 0.0@100.0", "hold", "run 60.0@104.0"])
+    }
+
     @Test("A stream opened again under a moving picture puts the picture on its clock and runs the track from it")
     func backUnderAMovingPicture() async throws {
         let rig = try await Self.playing()

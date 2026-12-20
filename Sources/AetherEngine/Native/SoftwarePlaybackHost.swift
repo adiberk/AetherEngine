@@ -2514,6 +2514,7 @@ final class SoftwarePlaybackHost {
         #endif
         videoDecoder.flush()
         audioDecoder?.flush()
+        passedThroughFilm?.seekAsked()
         passedThroughPackets?.clear()
         // Hold the last frame through the seek (don't blank the display) so the viewer sees the previous
         // frame until the post-seek frame decodes, instead of a black flash (issue #90). Stop/teardown and
@@ -2638,6 +2639,7 @@ final class SoftwarePlaybackHost {
         // The source stands at the target and the clock is anchored on it: everything the loop
         // reads from here belongs to this position. Closing the window releases the loop.
         noteSeekSettled(generation)
+        passedThroughFilm?.seekLanded()
         if let cacheGeneration { packetSource?.endSeek(cacheGeneration, sourceClock: sourceSeconds) }
         refreshSnapKeyframes()
         return outcome

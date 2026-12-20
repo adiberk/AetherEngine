@@ -70,6 +70,12 @@ final class PassedThroughFilm {
     private var title = 0
     private var openingOver = false
     private var playWaits = false
+    /// The host was asked to play and not to pause since. No road runs the track without it, so a picture
+    /// whose rate still reads 1 a moment after a pause (both hosts' clocks read back late) never plays the
+    /// track through the pause.
+    private var playIntended = false
+    /// A seek is under way: no reading taken before it lands runs the track.
+    private var seeking = false
     private var running = false
     private var lastDrift: CMTime?
     /// The title passed through now, and what was asked: opened again when the output comes back.
@@ -106,6 +112,7 @@ final class PassedThroughFilm {
         phase = .opening
         openingOver = false
         running = false
+        seeking = false
         current = (track, asked)
         decodedForTheRoute = false
         Task { @MainActor [sound] in
@@ -135,6 +142,7 @@ final class PassedThroughFilm {
     /// The host is asked to play: true to play now; false while the opening's silence runs or the last
     /// stream ends, and `Order.play` follows when it may.
     func playAsked() -> Bool {
+        playIntended = true
         switch phase {
         case .opening, .closing, .away:
             playWaits = true
@@ -153,6 +161,7 @@ final class PassedThroughFilm {
     func pictureMoved(_ reading: PictureReading, road: String) {
         guard phase == .open else { return }
         guard reading.rate == 1 else { return held() }
+        guard playIntended, !seeking else { return }
         running = true
         EngineLog.emit("[Passthrough] the picture moves at \(String(format: "%.3f", CMTimeGetSeconds(reading.film))) s, "
                        + "seen by \(road): the track runs from there", category: .engine)
@@ -163,15 +172,29 @@ final class PassedThroughFilm {
     /// sees its player playing, and at each tick, a picture that reads moving at 1 with no run standing
     /// is read now and the track runs from there.
     func pictureMayMove(road: String) {
-        guard phase == .open, !running, let reading = picture(), reading.rate == 1 else { return }
+        guard phase == .open, !running, playIntended, !seeking, let reading = picture(), reading.rate == 1 else { return }
         pictureMoved(reading, road: road)
     }
 
-    /// The host was asked to pause: a play still waiting for the opening is not ordered after all, and
-    /// the sound holds.
+    /// The host was asked to pause: a play still waiting for the opening is not ordered after all, the
+    /// sound holds, and nothing runs it again until a play is asked.
     func pauseAsked() {
+        playIntended = false
         playWaits = false
         held()
+    }
+
+    /// A seek starts: the sound holds, and no reading of the picture runs it until the seek has landed.
+    func seekAsked() {
+        seeking = true
+        held()
+    }
+
+    /// The seek has landed: the picture read from now on is at its new place.
+    func seekLanded() {
+        guard seeking else { return }
+        seeking = false
+        pictureMayMove(road: "the seek's landing")
     }
 
     /// A pause, a held skip, a scrub, a seek's start, a stall, the title's end: silence from the next
@@ -234,6 +257,7 @@ final class PassedThroughFilm {
     func nextTitle() {
         title += 1
         held()
+        seeking = false
         phase = .none
         current = nil
         openingOver = false
@@ -245,6 +269,8 @@ final class PassedThroughFilm {
         title += 1
         running = false
         playWaits = false
+        playIntended = false
+        seeking = false
         phase = .none
         current = nil
         decodedForTheRoute = false
@@ -296,7 +322,7 @@ final class PassedThroughFilm {
     /// (the stream opened again under it) goes onto the new stream's clock and the track runs from it.
     private func streamReady() {
         if playWaits { return playWanted() }
-        guard let reading = picture(), reading.rate == 1 else { return }
+        guard playIntended, !seeking, let reading = picture(), reading.rate == 1 else { return }
         order(.followSoundClock)
         pictureMoved(reading, road: "the opening's end")
     }

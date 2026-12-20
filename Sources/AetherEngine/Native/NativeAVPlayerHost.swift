@@ -2206,7 +2206,7 @@ final class NativeAVPlayerHost {
         seekGeneration &+= 1
         let gen = seekGeneration
         seekInFlight = true
-        passedThroughFilm?.held()
+        passedThroughFilm?.seekAsked()
         publishedClockPeak = nil
         // AE#629: this seek's own landing publishes the clock from here on.
         mountSeekPending = false
@@ -2239,6 +2239,7 @@ final class NativeAVPlayerHost {
                     // Superseded seek: leave the newer generation's flags intact.
                     if gen == self.seekGeneration {
                         self.seekInFlight = false
+                        self.passedThroughFilm?.seekLanded()
                         if actual.isFinite {
                             self.currentTime = actual
                             // #49: settle renderedTime so sourceTime settles immediately, BUT only when the
