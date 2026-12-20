@@ -252,10 +252,7 @@ final class ReceiverLine: @unchecked Sendable {
             return sent
         }
         guard case .sends(let format, let silence) = sent else {
-            if let kept = take() {
-                await finish(kept)
-                giveBackCarrier("the next track decodes")
-            }
+            await endTheStream(for: caller, "the next track decodes")
             return sent
         }
         if let current = lock.withLock({ opened }) {
@@ -269,10 +266,7 @@ final class ReceiverLine: @unchecked Sendable {
                 return sent
             }
             // Another player's stream: it ends first, and this one opens from rest.
-            if let ended = take() {
-                await finish(ended)
-                giveBackCarrier("another player opens its own stream")
-            }
+            await endTheStream(for: caller, "another player opens its own stream")
         }
         if carrier.leavesByHDMI {
             await reset.run()
@@ -343,6 +337,19 @@ final class ReceiverLine: @unchecked Sendable {
                 moveToDecoded(still, .streamFailed(why))
             }
         }
+    }
+
+    /// The stream open now ends on a whole burst and the carrier is given back, for `caller`'s next
+    /// title. Another caller's stream ended this way is that caller's loss, told as a failed stream: its
+    /// title goes to decoded sound at its place, by its engine's one mover.
+    private func endTheStream(for caller: Int, _ why: String) async {
+        guard let ended = take() else { return }
+        await finish(ended)
+        giveBackCarrier(why)
+        guard ended.caller != caller else { return }
+        let refusal = AudioPassthroughRefusal.streamFailed("another player opened its own stream")
+        EngineLog.emit("[Passthrough] the title goes to decoded sound at its place: \(refusal)", category: .engine)
+        hostCalls.async { ended.heard(.decodes(refusal)) }
     }
 
     /// Every cause that moves a playing title off its bursts: the stream stops at once, then the carrier

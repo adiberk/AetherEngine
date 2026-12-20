@@ -346,6 +346,39 @@ final class ReceiverSoundTests: XCTestCase {
         }
     }
 
+    /// Another player's open ends the first player's stream: the first player is told, as a failed
+    /// stream, so its title goes to decoded sound at its place rather than playing on silent.
+    func testAnotherPlayersOpenMovesTheFirstPlayersTitleToDecodedSound() async {
+        let made = Kept()
+        let told = Kept()
+        let log = StepLog()
+        let line = ReceiverLine(carrier: CarrierHold(session: FakeCarrierSession()), reset: FakeReset(log),
+                                makeOutput: { made.make(log) }, makeTicks: { made.ticksForNewest() })
+        let (first, second) = (ReceiverSound(line: line), ReceiverSound(line: line))
+        let asked = asked
+        _ = await first.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { told.hear($0) }
+        let opening = Task { await second.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in } }
+        let firstOutput = made.outputs[0]
+        eventually("the first stream played out") {
+            firstOutput.play(to: firstOutput.end)
+            made.tick()
+            return firstOutput.stopped
+        }
+        _ = await opening.value
+        eventually("the first player told") { !told.heard.isEmpty }
+        XCTAssertEqual(told.heard, [.decodes(.streamFailed("another player opened its own stream"))])
+        XCTAssertNil(first.counted)
+        XCTAssertNotNil(second.counted)
+        let closing = second.close()
+        let secondOutput = made.outputs[1]
+        eventually("the second stream played out") {
+            secondOutput.play(to: secondOutput.end)
+            made.tick()
+            return secondOutput.stopped
+        }
+        await closing.value
+    }
+
     /// Two opens at once make one stream, round after round.
     func testTwoOpensAtOnceMakeOneStream() async {
         for round in 0 ..< 100 {
