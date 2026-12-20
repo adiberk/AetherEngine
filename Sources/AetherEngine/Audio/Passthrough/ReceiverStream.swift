@@ -1,8 +1,9 @@
 import Foundation
 import AVFoundation
 
-/// Where the stream's words go: the renderer on its own synchronizer on a device (`RendererOutput`),
-/// a recorder in the tests. Its clock is the stream's: carrier frames played since the stream opened.
+/// Where the stream's words go: on a device, by the carrier's shape (`Carrier.output`), the renderer on
+/// its own synchronizer (`RendererOutput`) or the system's output unit (`UnitOutput`); a recorder in the
+/// tests. Its clock is the stream's: carrier frames played since the stream opened.
 protocol ReceiverOutput: AnyObject, Sendable {
     /// The frame playing now: 0 until `start()`.
     var playedFrame: Int64 { get }
