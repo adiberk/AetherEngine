@@ -17,8 +17,9 @@ import CoreMedia
 /// moves the title to decoded sound.
 ///
 /// Its clock is its renders': each says the host time its first frame is heard at, so frames map to host
-/// time both ways from the last one, and the picture follows the device's audio output clock
-/// (`CMAudioClock`), the clock the unit renders on. The unit never flushes by itself. An interruption
+/// time both ways from the last one, the frame counted as played is the one heard now (so a close
+/// drains the unit's buffer and the output's latency before the unit is disposed), and the picture
+/// follows the device's audio output clock (`CMAudioClock`), the clock the unit renders on. The unit never flushes by itself. An interruption
 /// stops its renders: its clock stands, and the stream fails as stuck.
 ///
 /// Never heard: no receiver has played anything from this output yet.
@@ -52,7 +53,9 @@ final class UnitOutput: ReceiverOutput, @unchecked Sendable {
         if let unit { Self.dispose(unit) }
     }
 
-    var playedFrame: Int64 { ring.playedFrame }
+    /// The frame heard now, not the frame the unit has taken: a close waits for it to reach the last
+    /// burst's end, so the unit's buffer and the output's latency play out before the unit goes.
+    var playedFrame: Int64 { ring.heardFrame(at: CMClockGetTime(CMClockGetHostTimeClock())) }
     func frame(atHostTime hostTime: CMTime) -> Int64? { ring.frame(atHostTime: hostTime) }
     func hostTime(atFrame frame: Int64) -> CMTime? { ring.hostTime(atFrame: frame) }
 
@@ -60,7 +63,7 @@ final class UnitOutput: ReceiverOutput, @unchecked Sendable {
         let (made, failed) = lock.withLock { (unit != nil, failure) }
         if let failed { return .failed(failed) }
         guard made else { return .failed("the output unit has stopped") }
-        return ring.write(words, at: frame) ? .taken : .full
+        return ring.write(words, at: frame)
     }
 
     /// The unit never flushes what it was given by itself.
@@ -163,8 +166,7 @@ final class UnitOutput: ReceiverOutput, @unchecked Sendable {
         let ring = Unmanaged<UnitRing>.fromOpaque(refCon).takeUnretainedValue()
         guard let words = UnsafeMutableAudioBufferListPointer(data)[0].mData else { return noErr }
         let stamp = timeStamp.pointee
-        let hostTime = stamp.mFlags.contains(.hostTimeValid)
-            ? CMClockMakeHostTimeFromSystemUnits(stamp.mHostTime) : CMClockGetTime(CMClockGetHostTimeClock())
+        let hostTime = stamp.mFlags.contains(.hostTimeValid) ? CMClockMakeHostTimeFromSystemUnits(stamp.mHostTime) : nil
         ring.render(into: words, frames: Int(frames), at: hostTime)
         return noErr
     }

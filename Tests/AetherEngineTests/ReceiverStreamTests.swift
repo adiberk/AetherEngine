@@ -422,4 +422,22 @@ final class ReceiverStreamTests: XCTestCase {
         let stream = stream(on: recorder)
         XCTAssertTrue(stream.pictureClock === recorder.outputClock)
     }
+
+    /// An output whose clock passed a piece between the look and the handing answers it late: let go
+    /// whole and counted late, never owed or handed again, and the line goes on with its next pieces.
+    func testAPieceTheOutputAnswersLateIsLetGoWholeAndTheLineGoesOn() {
+        let recorder = RecordingOutput()
+        recorder.answer = .late
+        let stream = stream(on: recorder)
+        feed(stream)
+        let late = stream.counted.late
+        XCTAssertGreaterThan(late, 0)
+        XCTAssertEqual(stream.counted.refused, 0, "not owed")
+        XCTAssertEqual(recorder.pieces.count, 0)
+        recorder.answer = .taken
+        recorder.play(to: Self.period)
+        feed(stream)
+        XCTAssertEqual(stream.counted.late, late, "nothing let go twice")
+        XCTAssertGreaterThanOrEqual(recorder.pieces.first?.frame ?? 0, Int64(late) * Self.period, "the line's next pieces, none handed again")
+    }
 }

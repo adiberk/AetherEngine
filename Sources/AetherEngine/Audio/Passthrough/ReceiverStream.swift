@@ -53,6 +53,10 @@ enum ReceiverOutputAnswer: Equatable, Sendable {
     case taken
     /// Not ready for more now; the piece is handed again at the next look.
     case full
+    /// The output's clock had already reached the piece's start, so it took none of it: let go whole as
+    /// any late piece is, never played from its middle. For an output whose clock can pass a piece
+    /// between the stream's look and the handing (`UnitOutput`'s render runs on its own thread).
+    case late
     /// The output takes nothing ever again, and why.
     case failed(String)
 }
@@ -334,6 +338,8 @@ final class ReceiverStream: @unchecked Sendable {
                                    category: .engine)
                 }
                 return
+            case .late:
+                letGoLate(piece, at: clock)
             case .failed(let why):
                 fail(why)
                 return
