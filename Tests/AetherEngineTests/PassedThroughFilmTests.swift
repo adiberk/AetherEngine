@@ -52,25 +52,18 @@ struct PassedThroughFilmTests {
         func close() async { say("close") }
     }
 
-    /// The film, its fake sound, the picture as the test sets it, the work left for later, the orders.
+    /// The film, its fake sound, the picture as the test sets it, the orders.
     @MainActor final class Rig {
         let sound = FakeSound()
         var reading: PictureReading?
         var onHDMI = true
-        var later: [() -> Void] = []
         var orders: [PassedThroughFilm.Order] = []
         lazy var film = PassedThroughFilm(
             sound: sound,
             soundLeavesByHDMI: { [unowned self] in onHDMI },
             picture: { [unowned self] in reading },
-            after: { [unowned self] _, work in later.append(work) },
             order: { [unowned self] in orders.append($0) })
 
-        func runLater() {
-            let work = later
-            later = []
-            work.forEach { $0() }
-        }
     }
 
     static let asked = AudioPassthrough(formats: [.dolbyDigitalPlus])
@@ -143,18 +136,18 @@ struct PassedThroughFilmTests {
     @Test("The picture's timebase moving runs the track from its place; stopping or jumping holds or runs again")
     func timebaseRunsAndHolds() async throws {
         let rig = try await Self.playing()
-        rig.film.pictureMoved(Self.at(0, host: 100))
-        rig.film.pictureMoved(Self.at(12, host: 112, rate: 0))
-        rig.film.pictureMoved(Self.at(30, host: 140))
+        rig.film.pictureMoved(Self.at(0, host: 100), road: "the test")
+        rig.film.pictureMoved(Self.at(12, host: 112, rate: 0), road: "the test")
+        rig.film.pictureMoved(Self.at(30, host: 140), road: "the test")
         #expect(rig.sound.words == ["open", "run 0.0@100.0", "hold", "run 30.0@140.0"])
     }
 
     @Test("A pause, a seek's start, a stall and the end hold; a seek while playing runs as the picture lands")
     func everyStopHolds() async throws {
         let rig = try await Self.playing()
-        rig.film.pictureMoved(Self.at(0, host: 100))
+        rig.film.pictureMoved(Self.at(0, host: 100), road: "the test")
         rig.film.held()
-        rig.film.pictureMoved(Self.at(50, host: 103))
+        rig.film.pictureMoved(Self.at(50, host: 103), road: "the test")
         #expect(rig.sound.words == ["open", "run 0.0@100.0", "hold", "run 50.0@103.0"])
     }
 
@@ -170,7 +163,7 @@ struct PassedThroughFilmTests {
     @Test("The next title holds through its load and opens on the same stream: never a close between")
     func nextTitleGoesOn() async throws {
         let rig = try await Self.playing()
-        rig.film.pictureMoved(Self.at(0, host: 100))
+        rig.film.pictureMoved(Self.at(0, host: 100), road: "the test")
         rig.film.nextTitle()
         #expect(rig.film.playAsked())
         rig.film.load(Self.track(), asked: Self.asked)
@@ -204,23 +197,72 @@ struct PassedThroughFilmTests {
         #expect(rig.orders.isEmpty)
         rig.film.rateAsked(1.5)
         #expect(rig.orders == [.decode(.notNormalSpeed)])
+        #expect(rig.sound.words.last == "hold", "the track played on at 1 under a picture at another speed")
     }
 
-    @Test("Dry is a stall: hold, then run at the picture's place if it still moves")
-    func dryHoldsThenRuns() async throws {
+    @Test("A final stop lets the film go at once, so a load right after makes its own, and its close is said")
+    func aFinalStopLetsTheFilmGoAtOnce() async throws {
         let rig = try await Self.playing()
-        rig.film.pictureMoved(Self.at(0, host: 100))
-        rig.sound.tell(.dry)
-        try await waitFor { rig.later.count == 1 }
-        rig.reading = Self.at(5, host: 105)
-        rig.runLater()
-        #expect(rig.sound.words == ["open", "run 0.0@100.0", "hold", "run 5.0@105.0"])
+        let engine = try AetherEngine()
+        engine.passedThroughFilm = rig.film
+        engine.stop()
+        #expect(engine.passedThroughFilm == nil, "a load right after would take the film being closed")
+        try await waitFor { rig.sound.words.last == "close" }
+    }
 
-        rig.sound.tell(.dry)
-        try await waitFor { rig.later.count == 1 }
-        rig.reading = Self.at(6, host: 107, rate: 0)
-        rig.runLater()
-        #expect(rig.sound.words.suffix(2) == ["hold", "hold"])
+    @Test("A passed-through title's item loads and buffers while its play waits for the opening: only the motion waits")
+    func theItemLoadsDuringTheOpening() async throws {
+        let session = HLSVideoEngine(url: PassthroughClip.url("film-eac3.mkv"), dvModeAvailable: false,
+                                     audioPassthrough: Self.asked)
+        _ = try session.start()
+        defer { session.stop() }
+        let rig = Rig()
+        let host = NativeAVPlayerHost()
+        host.passedThroughFilm = rig.film
+        rig.film.load(try #require(session.passedThroughTrack), asked: Self.asked)
+        host.load(url: try #require(session.masterPlaylistURL), startPosition: nil, contract: .init())
+        host.play()
+        try await waitFor { host.isReady && !(host.avPlayer.currentItem?.loadedTimeRanges.isEmpty ?? true) }
+        #expect(host.avPlayer.rate == 0, "the picture moved before the opening ended")
+        #expect(rig.orders.isEmpty)
+    }
+
+    @Test("With the timebase silent, the player playing or a tick runs the track from the picture now, once")
+    func aSecondRoadToTheRun() async throws {
+        let rig = try await Self.playing()
+        rig.reading = Self.at(0, host: 100, rate: 0)
+        rig.film.pictureMayMove(road: "the player playing")
+        #expect(rig.sound.words == ["open"], "a picture standing still is no run")
+        rig.reading = Self.at(2, host: 102)
+        rig.film.pictureMayMove(road: "the player playing")
+        rig.film.tick()
+        #expect(rig.sound.words == ["open", "run 2.0@102.0"])
+    }
+
+    @Test("A stream opened again under a moving picture puts the picture on its clock and runs the track from it")
+    func backUnderAMovingPicture() async throws {
+        let rig = try await Self.playing()
+        rig.film.pictureMoved(Self.at(10, host: 100), road: "the test")
+        rig.film.outputLeft()
+        try await waitFor { rig.sound.words.last == "close" }
+        rig.film.outputBack()
+        try await waitFor { rig.sound.opensWaiting == 1 }
+        rig.reading = Self.at(20, host: 110)
+        rig.sound.answer(Self.sends)
+        rig.sound.tell(.openingOver)
+        try await waitFor { rig.orders == [.followSoundClock] }
+        #expect(rig.sound.words.suffix(2) == ["open", "run 20.0@110.0"])
+    }
+
+    @Test("A lip-sync change while the track runs takes effect at once: the run is said again from the picture now")
+    func lipSyncAtOnce() async throws {
+        let rig = try await Self.playing()
+        rig.film.setLipSync(CMTime(value: 1, timescale: 10))
+        #expect(rig.sound.words == ["open", "lip 0.1"], "nothing runs: no run stood")
+        rig.film.pictureMoved(Self.at(0, host: 100), road: "the test")
+        rig.reading = Self.at(3, host: 103)
+        rig.film.setLipSync(CMTime(value: 2, timescale: 10))
+        #expect(rig.sound.words.suffix(2) == ["lip 0.2", "run 3.0@103.0"])
     }
 
     @Test("Refused by the sound, at the verdict or later, the host moves the title to decoded sound, once")
@@ -242,11 +284,11 @@ struct PassedThroughFilmTests {
     @Test("The output left (the app off the front, an interruption) ends the stream; back, it opens again from rest and a play waits")
     func outputLeftAndBack() async throws {
         let rig = try await Self.playing()
-        rig.film.pictureMoved(Self.at(10, host: 100))
+        rig.film.pictureMoved(Self.at(10, host: 100), road: "the test")
         rig.film.outputLeft()
         try await waitFor { rig.sound.words.last == "close" }
         rig.film.outputChanged()
-        rig.film.pictureMoved(Self.at(11, host: 101))
+        rig.film.pictureMoved(Self.at(11, host: 101), road: "the test")
         #expect(!rig.film.playAsked())
         #expect(rig.sound.words == ["open", "run 10.0@100.0", "close"])
 

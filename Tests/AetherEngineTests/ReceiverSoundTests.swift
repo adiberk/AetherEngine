@@ -244,6 +244,61 @@ final class ReceiverSoundTests: XCTestCase {
         await close(sound)
     }
 
+    /// Two players on the process's one line: one player's close and the next player's open, said
+    /// together in either order, end the first player's stream and give the carrier back, then open the
+    /// second's from rest behind the reset; never two streams at once, and the close never cancels the
+    /// other player's open.
+    func testOnePlayersCloseAndTheNextPlayersOpenInEitherOrder() async {
+        for closeFirst in [true, false] {
+            let made = Kept()
+            let log = StepLog()
+            let reset = FakeReset(log)
+            let line = ReceiverLine(carrier: CarrierHold(session: FakeCarrierSession()), reset: reset,
+                                    makeOutput: { made.make(log) }, makeTicks: { made.ticksForNewest() })
+            let (first, second) = (ReceiverSound(line: line), ReceiverSound(line: line))
+            let asked = asked
+            _ = await first.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in }
+            let closing: Task<Void, Never>
+            let opening: Task<StreamVerdict, Never>
+            // Each word is said at its call, before its first suspension: the step is written just before.
+            let said = StepLog()
+            if closeFirst {
+                closing = Task { said.add("close"); await first.close() }
+                eventually("the close said") { said.steps == ["close"] }
+                opening = Task { said.add("open"); return await second.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in } }
+            } else {
+                opening = Task { said.add("open"); return await second.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { _ in } }
+                eventually("the open said") { said.steps == ["open"] }
+                closing = Task { said.add("close"); await first.close() }
+            }
+            let firstOutput = made.outputs[0]
+            eventually("the first stream played out") {
+                firstOutput.play(to: firstOutput.end)
+                made.tick()
+                return firstOutput.stopped
+            }
+            let verdict = await opening.value
+            await closing.value
+            XCTAssertEqual(verdict, .sends(.dolbyDigitalPlus, SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 48_000, channels: 6)!),
+                           "close first: \(closeFirst)")
+            XCTAssertEqual(reset.runs, 2, "close first: \(closeFirst): the second player's stream opens from rest")
+            XCTAssertEqual(made.outputs.count, 2, "close first: \(closeFirst)")
+            guard made.outputs.count == 2 else { continue }
+            XCTAssertFalse(made.outputs[1].stopped, "close first: \(closeFirst): the second player's stream closed by the first's close")
+            XCTAssertFalse(made.twoAtOnce, "close first: \(closeFirst)")
+            XCTAssertNotNil(second.counted, "the open stream is the second player's")
+            XCTAssertNil(first.counted, "the first player's words reach no stream")
+            let closingSecond = Task { await second.close() }
+            let secondOutput = made.outputs[1]
+            eventually("the second stream played out") {
+                secondOutput.play(to: secondOutput.end)
+                made.tick()
+                return secondOutput.stopped
+            }
+            await closingSecond.value
+        }
+    }
+
     /// Two opens at once make one stream, round after round.
     func testTwoOpensAtOnceMakeOneStream() async {
         for round in 0 ..< 100 {

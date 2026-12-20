@@ -36,11 +36,11 @@ final class PassedThroughFilm {
         /// Move a title that went to decoded sound when its sound left HDMI back to passthrough at its
         /// place: the sound leaves by HDMI again.
         case passThroughAgain
+        /// Put the picture on the sound's clock (`pictureClock`) now: a stream opened under a picture
+        /// already moving (back from an interruption or from off the front).
+        case followSoundClock
     }
 
-    /// How long after the track ran dry the sound is placed again at the picture's place, if the picture
-    /// still moves: once a second at most while the source has nothing, never in a loop.
-    static let dryRetry: TimeInterval = 1
     /// How often, while the film plays, the log says how far the picture is from the sound.
     static let driftEvery = CMTime(value: 10, timescale: 1)
 
@@ -63,7 +63,6 @@ final class PassedThroughFilm {
     private let sound: any PassedThroughSound
     private let soundLeavesByHDMI: @MainActor () -> Bool
     private let picture: @MainActor () -> PictureReading?
-    private let after: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void
     private let order: @MainActor (Order) -> Void
 
     private var phase = Phase.none
@@ -78,18 +77,15 @@ final class PassedThroughFilm {
     /// The title went to decoded sound because its sound left HDMI: back on HDMI, it is passed through again.
     private var decodedForTheRoute = false
 
-    /// `soundLeavesByHDMI` says whether the sound leaves by HDMI now; `picture` reads the picture's
-    /// timebase now (nil without an item); `after` runs work on the main actor a while from now; `order`
-    /// is the host carrying out what only it can do.
+    /// `soundLeavesByHDMI` says whether the sound leaves by HDMI now; `picture` reads the picture now
+    /// (nil without one); `order` is the host carrying out what only it can do.
     init(sound: any PassedThroughSound,
          soundLeavesByHDMI: @escaping @MainActor () -> Bool,
          picture: @escaping @MainActor () -> PictureReading?,
-         after: @escaping @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void,
          order: @escaping @MainActor (Order) -> Void) {
         self.sound = sound
         self.soundLeavesByHDMI = soundLeavesByHDMI
         self.picture = picture
-        self.after = after
         self.order = order
     }
 
@@ -152,13 +148,23 @@ final class PassedThroughFilm {
         }
     }
 
-    /// The picture's timebase changed rate or jumped: moving at 1, the track runs from its place;
-    /// otherwise it holds.
-    func pictureMoved(_ reading: PictureReading) {
+    /// The picture changed rate or jumped (`road` says who saw it: the AVPlayer item's timebase, the
+    /// software clock's write): moving at 1, the track runs from its place; otherwise it holds.
+    func pictureMoved(_ reading: PictureReading, road: String) {
         guard phase == .open else { return }
         guard reading.rate == 1 else { return held() }
         running = true
+        EngineLog.emit("[Passthrough] the picture moves at \(String(format: "%.3f", CMTimeGetSeconds(reading.film))) s, "
+                       + "seen by \(road): the track runs from there", category: .engine)
         sound.run(film: reading.film, atHostTime: reading.hostTime)
+    }
+
+    /// A second road to the run, needing neither the timebase's notifications nor its KVO: when the host
+    /// sees its player playing, and at each tick, a picture that reads moving at 1 with no run standing
+    /// is read now and the track runs from there.
+    func pictureMayMove(road: String) {
+        guard phase == .open, !running, let reading = picture(), reading.rate == 1 else { return }
+        pictureMoved(reading, road: road)
     }
 
     /// The host was asked to pause: a play still waiting for the opening is not ordered after all, and
@@ -186,9 +192,12 @@ final class PassedThroughFilm {
         decode(.notNormalSpeed)
     }
 
-    /// The lip-sync offset for a passed-through title: at the next run, no reload.
+    /// The lip-sync offset for a passed-through title, no reload: playing, the run is said again from
+    /// the picture now, so it takes effect at once.
     func setLipSync(_ offset: CMTime) {
         sound.setLipSync(offset)
+        guard phase == .open, running, let reading = picture(), reading.rate == 1 else { return }
+        pictureMoved(reading, road: "the lip sync")
     }
 
     /// The route changed. Passed through, the carrier is asked again (refused, the title decodes). A title
@@ -245,6 +254,7 @@ final class PassedThroughFilm {
     /// The host's periodic tick: every `driftEvery` while the film plays, how far the picture is from
     /// the sound, the picture's rate against the sound's clock, and the stream's counts so far.
     func tick() {
+        pictureMayMove(road: "the tick")
         guard phase == .open, running, let reading = picture(), reading.rate == 1 else { return }
         if let last = lastDrift, CMTimeCompare(CMTimeSubtract(reading.hostTime, last), Self.driftEvery) < 0 { return }
         lastDrift = reading.hostTime
@@ -263,7 +273,7 @@ final class PassedThroughFilm {
         switch verdict {
         case .sends:
             phase = .open
-            if openingOver { playWanted() }
+            if openingOver { streamReady() }
         case .decodes(let why):
             decode(why)
         case .notAFormat:
@@ -276,17 +286,19 @@ final class PassedThroughFilm {
         switch heard {
         case .openingOver:
             openingOver = true
-            if phase == .open { playWanted() }
-        case .dry:
-            guard phase == .open, running else { return }
-            sound.hold()
-            after(Self.dryRetry) { [weak self] in
-                guard let self, self.title == this, self.phase == .open, let reading = self.picture() else { return }
-                self.pictureMoved(reading)
-            }
+            if phase == .open { streamReady() }
         case .decodes(let why):
             decode(why)
         }
+    }
+
+    /// The stream is open and past its opening: a waiting play is ordered; a picture already moving
+    /// (the stream opened again under it) goes onto the new stream's clock and the track runs from it.
+    private func streamReady() {
+        if playWaits { return playWanted() }
+        guard let reading = picture(), reading.rate == 1 else { return }
+        order(.followSoundClock)
+        pictureMoved(reading, road: "the opening's end")
     }
 
     private func playWanted() {
@@ -298,6 +310,7 @@ final class PassedThroughFilm {
     /// The one way a title leaves its bursts: the host reloads it decoded at its place.
     private func decode(_ why: AudioPassthroughRefusal) {
         guard phase != .decoding else { return }
+        sound.hold()
         phase = .decoding
         running = false
         playWaits = false

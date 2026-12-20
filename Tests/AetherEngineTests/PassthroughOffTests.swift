@@ -15,13 +15,14 @@ struct PassthroughOffTests {
         engine.pause()
         engine.stop()
         #expect(engine.passedThroughFilm == nil)
+        #expect(ReceiverLine.made == nil)
         #expect(CarrierHold.made == nil)
     }
 
     @MainActor
-    @Test("a native load keeps no track packets, makes no sound, takes no clock and watches no timebase",
+    @Test("a native load keeps no track packets, makes no film, no sound and no carrier, and watches no timebase",
           .timeLimit(.minutes(1)))
-    func nativeLoadMakesNothing() throws {
+    func nativeLoadMakesNothing() async throws {
         let session = HLSVideoEngine(url: PassthroughClip.url("film-eac3.mkv"), dvModeAvailable: false)
         _ = try session.start()
         defer { session.stop() }
@@ -31,13 +32,17 @@ struct PassthroughOffTests {
         let engine = try AetherEngine()
         let host = NativeAVPlayerHost()
         engine.passThroughFilm(session: session, host: host)
+        host.load(url: try #require(session.masterPlaylistURL), startPosition: nil, contract: .init())
+        host.play()
+        try await waitFor { host.isReady }
+        host.pause()
         #expect(engine.passedThroughFilm == nil)
         #expect(host.passedThroughFilm == nil)
-        host.play()
-        host.pause()
+        #expect(!host.watchesThePicture)
         #expect(host.avPlayer.sourceClock == nil)
-        #expect(host.pictureReading() == nil)
+        #expect(ReceiverLine.made == nil)
         #expect(CarrierHold.made == nil)
+        #expect(!AetherEngine.passthroughCarrierIsHeld)
     }
 
     @MainActor

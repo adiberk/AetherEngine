@@ -858,6 +858,8 @@ final class NativeAVPlayerHost {
                 if status == .paused, self.prematureEndRecoveryInFlight { return }
                 self.waitingReason = waitingReason.map(AVPlayer.WaitingReason.init(rawValue:))
                 self.timeControlStatus = status
+                // The second road to a passed-through title's run, should the timebase's notices not come.
+                if status == .playing { self.passedThroughFilm?.pictureMayMove(road: "the player playing") }
                 self.startLiveJoinImmediatelyIfHolding(waitingReason: reason)
                 // First .playing: re-sample route after 2.5s settle -- AVKit only negotiates HDMI format on playback start (issue #24).
                 // Audit NAT-103: an in-place swap reuses a player that is still `.playing`, and that status
@@ -1037,7 +1039,7 @@ final class NativeAVPlayerHost {
 
         if passedThroughFilm != nil {
             pictureWatch.watch(item, soundClock: { [weak self] in self?.avPlayer.sourceClock }) { [weak self] reading in
-                self?.passedThroughFilm?.pictureMoved(reading)
+                self?.passedThroughFilm?.pictureMoved(reading, road: "the item's timebase")
             }
         }
         avPlayer.replaceCurrentItem(with: item)
@@ -1988,7 +1990,9 @@ final class NativeAVPlayerHost {
         guard picturePlaysWithItsSound() else { return }
         // Set intent before play() so readyToPlay observer can re-assert if the replaceCurrentItem swap swallowed it.
         playIntent = true
-        // Call play() immediately (no defer-until-ready): item.status never advances past .unknown until AVPlayer is told to play.
+        // Called at once, not deferred until the item is ready: the readyToPlay observer only re-asserts
+        // an intent it was given. The item is the player's from the load and loads while paused (a
+        // passed-through title's play waiting for its opening buffers meanwhile: PassedThroughLoadTests).
         avPlayer.play()
     }
 
@@ -2011,6 +2015,15 @@ final class NativeAVPlayerHost {
         if avPlayer.sourceClock !== clock { avPlayer.sourceClock = clock }
         return true
     }
+
+    /// A stream opened again under a picture already moving: the picture follows its clock from now.
+    func followSoundClock() {
+        let clock = passedThroughFilm?.pictureClock
+        if avPlayer.sourceClock !== clock { avPlayer.sourceClock = clock }
+    }
+
+    /// Whether the picture's timebase is watched for a passed-through film.
+    var watchesThePicture: Bool { pictureWatch.isWatching }
 
     /// The picture's timebase now, for a passed-through film.
     func pictureReading() -> PictureReading? {

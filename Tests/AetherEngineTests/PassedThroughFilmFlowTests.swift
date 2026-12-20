@@ -27,7 +27,7 @@ struct PassedThroughFilmFlowTests {
             let (output, ticks) = (output, ticks)
             let sound = ReceiverSound(carrier: CarrierHold(session: FakeCarrierSession()), reset: NoWaitReset(),
                                       makeOutput: { output }, makeTicks: { ticks })
-            return PassedThroughFilm(sound: sound, soundLeavesByHDMI: { true }, picture: { nil }, after: { _, _ in },
+            return PassedThroughFilm(sound: sound, soundLeavesByHDMI: { true }, picture: { nil },
                                      order: { [unowned self] in orders.append($0) })
         }()
 
@@ -45,7 +45,7 @@ struct PassedThroughFilmFlowTests {
         /// The picture starts at `film` now.
         func picture(at film: Double) {
             self.film.pictureMoved(PictureReading(film: CMTime(seconds: film, preferredTimescale: 48_000),
-                                                  hostTime: Carrier.time(clock), rate: 1, rateAgainstSound: 1))
+                                                  hostTime: Carrier.time(clock), rate: 1, rateAgainstSound: 1), road: "the test")
         }
     }
 

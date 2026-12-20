@@ -935,6 +935,11 @@ public final class AetherEngine: ObservableObject {
     /// Why the title playing was moved to decoded sound, for `audioPassthroughRefusal`; nil when it was not.
     var refusalStandingDown: AudioPassthroughRefusal?
 
+    /// Whether the engine holds the output for a passed-through stream right now (two channels at 192 kHz,
+    /// from the stream's open to its close): while it does, a host must not write the audio session's
+    /// channel count. Reading it with passthrough off makes nothing. Safe from any thread.
+    nonisolated public static var passthroughCarrierIsHeld: Bool { CarrierHold.isHeldNow }
+
     /// The classification the pipeline serving this session made about itself, or nil while none is
     /// live. Read through the backend rather than by probing all four hosts, so a host left behind by
     /// a teardown cannot answer for the session that replaced it.
@@ -6230,6 +6235,7 @@ public final class AetherEngine: ObservableObject {
                 // #124: a paused mount skips autostart; loadSoftware's host.$isReady settles .paused.
                 if Self.loadPerformsAutostart(options) {
                     softwareHost?.play()
+                    softwarePlayAsked()
                     state = .playing
                 } else {
                     // AE#973: the loops only ran on play(), so a paused mount (and every rebuild of a

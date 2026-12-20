@@ -2895,7 +2895,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
     private func abandonSegmentInProgress(_ index: Int) {
         guard servesProgressively, index != .min else { return }
-        cache.abandonInProgress(index: index)
+        cache.abandonInProgress(index: index, epoch: epoch)
     }
 
     private func finalizeSessionMuxerAndAdopt() {

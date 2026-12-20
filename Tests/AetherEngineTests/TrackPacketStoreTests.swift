@@ -135,12 +135,40 @@ struct TrackPacketStoreTests {
         Self.fill(store, segment: 0, fromMs: 0, toMs: 4000)
         cache.adopt(index: 0, stagingPath: try Self.staged(cache), byteCount: 10)
         Self.fill(store, segment: 0, fromMs: 0, toMs: 2000, epoch: 2)
-        cache.abandonInProgress(index: 0)
+        cache.abandonInProgress(index: 0, epoch: 2)
         #expect(store.packet(from: Self.film(3000))?.film == Self.film(3008))
 
         Self.fill(store, segment: 1, fromMs: 4000, toMs: 6000)
-        cache.abandonInProgress(index: 1)
+        cache.abandonInProgress(index: 1, epoch: 1)
         #expect(store.packet(from: Self.film(4000)) == nil)
+    }
+
+    @Test("An older producer giving up a segment leaves a newer producer's run of it")
+    func anOlderAbandonLeavesTheNewerRun() throws {
+        let cache = SegmentCache(forwardWindow: 10, backwardWindow: 10)
+        defer { cache.close() }
+        let store = TrackPacketStore()
+        cache.keepTrackPackets(in: store)
+        Self.fill(store, segment: 0, fromMs: 0, toMs: 2000)
+        cache.adopt(index: 0, stagingPath: try Self.staged(cache), byteCount: 10)
+        Self.fill(store, segment: 0, fromMs: 0, toMs: 4000, epoch: 2)
+        cache.abandonInProgress(index: 0, epoch: 1)
+        cache.adopt(index: 0, stagingPath: try Self.staged(cache), byteCount: 10)
+        #expect(store.packet(from: Self.film(3000))?.film == Self.film(3008), "the newer run was wiped by the older's abandon")
+    }
+
+    @Test("A packet the stream is in the middle of, its segment written again and adopted, goes on in the new run")
+    func readingGoesOnAcrossARewrite() throws {
+        let cache = SegmentCache(forwardWindow: 10, backwardWindow: 10)
+        defer { cache.close() }
+        let store = TrackPacketStore()
+        cache.keepTrackPackets(in: store)
+        Self.fill(store, segment: 0, fromMs: 0, toMs: 4000)
+        cache.adopt(index: 0, stagingPath: try Self.staged(cache), byteCount: 10)
+        let reading = try #require(store.packet(from: Self.film(1000)))
+        Self.fill(store, segment: 0, fromMs: 0, toMs: 4000, epoch: 2)
+        cache.adopt(index: 0, stagingPath: try Self.staged(cache), byteCount: 10)
+        #expect(store.packet(after: reading)?.film == CMTimeAdd(reading.film, Self.film(32)))
     }
 
     @Test("Closed, the cache keeps nothing")

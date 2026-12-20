@@ -20,6 +20,9 @@ final class PictureTimebaseWatch {
         }
     }
 
+    /// Whether an item is watched.
+    var isWatching: Bool { itemWatch != nil }
+
     func stop() {
         itemWatch = nil
         observers.forEach(NotificationCenter.default.removeObserver)

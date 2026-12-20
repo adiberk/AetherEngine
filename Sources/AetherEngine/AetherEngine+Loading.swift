@@ -2811,7 +2811,10 @@ extension AetherEngine {
                 )
                 presentCurrentLayer()
                 // Keep the latest transport intent if play/pause changed while the rebuild awaited I/O.
-                if transportIntentUnderReconstruction ?? resumesPlaying { softwareHost?.play() }
+                if transportIntentUnderReconstruction ?? resumesPlaying {
+                    softwareHost?.play()
+                    softwarePlayAsked()
+                }
                 else { softwareHost?.pause() }
             } else {
                 EngineLog.emit("[AetherEngine] reload: loadNative enter audio=\(audioStreamIndex.map(String.init) ?? "nil") resumeAt=\(String(format: "%.2f", resumeAt))s", category: .engine)

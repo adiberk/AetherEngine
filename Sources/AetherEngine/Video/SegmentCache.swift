@@ -668,12 +668,12 @@ final class SegmentCache: @unchecked Sendable {
         condition.unlock()
     }
 
-    /// The producer gave up the segment it was writing (restart, failed cut, teardown), so its
+    /// The producer of `epoch` gave up the segment it was writing (restart, failed cut, teardown), so its
     /// partial bytes are never adopted. A reader draining it learns that on its next poll.
-    func abandonInProgress(index: Int) {
+    func abandonInProgress(index: Int, epoch: UInt64) {
         condition.lock()
         if inProgress.removeValue(forKey: index) != nil { condition.broadcast() }
-        trackPackets?.abandoned(index, held: entries[index] != nil)
+        trackPackets?.abandoned(index, epoch: epoch, held: entries[index] != nil)
         condition.unlock()
     }
 
@@ -1239,10 +1239,6 @@ final class SegmentCache: @unchecked Sendable {
         }
     }
 
-    /// On-disk size of a segment file. Cached size accounting only
-    /// queries the file system when needed; in steady state `store`
-    /// + `prune` keep `_totalBytes` accurate via Data.count and this
-    /// path is a fallback.
     /// Everything the cache holds for `index` let go together: the entry, its bytes, its video reach and
     /// the track's packets in it. Called under the lock on every path an entry leaves by; the file it
     /// returns is the caller's to delete after unlocking.
@@ -1261,6 +1257,10 @@ final class SegmentCache: @unchecked Sendable {
         condition.unlock()
     }
 
+    /// On-disk size of a segment file. Cached size accounting only
+    /// queries the file system when needed; in steady state `store`
+    /// + `prune` keep `_totalBytes` accurate via Data.count and this
+    /// path is a fallback.
     private func byteSize(of url: URL) -> Int {
         let values = try? url.resourceValues(forKeys: [.fileSizeKey])
         return values?.fileSize ?? 0

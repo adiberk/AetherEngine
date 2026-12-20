@@ -159,8 +159,9 @@ final class ReceiverStreamTests: XCTestCase {
         XCTAssertEqual(stream.counted.runLost, Carrier.frames(OpeningSilence.warm) - Carrier.frames(1.0))
     }
 
-    /// The track's source running out where it should play is told once, however long it lasts.
-    func testADrySourceIsToldOnce() throws {
+    /// The track's source running out where it should play is counted while it lasts, and told to no one:
+    /// the line lays the track again by itself, in step, the moment the source has it.
+    func testADrySourceIsCountedAndToldToNoOne() throws {
         let recorder = RecordingOutput()
         let packets = try PassthroughClip.packets(PassthroughClip.url("passthrough-eac3.mka")).prefix(8)
         let stream = stream(on: recorder, source: ClipSource(packets.enumerated().map { (Int64($0.offset) * Self.period, $0.element) }))
@@ -171,7 +172,7 @@ final class ReceiverStreamTests: XCTestCase {
             feed(stream)
         }
         callbacksRan()
-        XCTAssertEqual(told.all.filter { $0 == .dry }, [.dry])
+        XCTAssertEqual(told.all.filter { $0 != .openingOver }, [])
         XCTAssertGreaterThan(stream.counted.dry, 1)
     }
 

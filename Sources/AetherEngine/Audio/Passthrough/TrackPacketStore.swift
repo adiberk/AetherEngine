@@ -3,7 +3,11 @@ import CoreMedia
 
 /// A passed-through track's packets, kept beside the picture's segments for as long as the segment
 /// cache keeps each segment: the receiver's stream reads them here (`TrackSource`). The segment pump
-/// writes each packet to the segment its time falls in and packs no sound into the segment itself; the
+/// files each packet under the segment the producer gives a track's audio (the one its time falls in,
+/// or, with the audio following the picture's cut, the one being cut as the packet is read, exactly as
+/// a segment's own sound would be cut) and packs no sound into the segment itself. Within one producer
+/// the packets of a later segment always come later on the film's clock (a track is read in its own
+/// order and the cut only moves on), so reading on across a segment's end goes forward in time. The
 /// cache tells this store when it adopts, forgets or abandons a segment, so a seek back into cached
 /// segments (which does not run the producer again) finds the sound still here, and nothing outlives
 /// its segment.
@@ -83,14 +87,15 @@ final class TrackPacketStore: TrackSource, @unchecked Sendable {
         }
     }
 
-    /// The producer gave up writing `segment` before the cache took it: its run goes, and the shown
-    /// run too unless the cache holds the segment (`held`).
-    func abandoned(_ segment: Int, held: Bool) {
+    /// The producer of `epoch` gave up writing `segment` before the cache took it: its own run goes (a
+    /// newer producer's run of the segment stays), and its shown run too unless the cache holds the
+    /// segment (`held`).
+    func abandoned(_ segment: Int, epoch: UInt64, held: Bool) {
         lock.withLock {
-            segments[segment]?.staged = nil
-            guard !held else { return }
+            if segments[segment]?.staged?.epoch == epoch { segments[segment]?.staged = nil }
+            guard !held, segments[segment]?.shown?.epoch == epoch else { return }
             dropShown(segment)
-            segments[segment] = nil
+            if segments[segment]?.staged == nil { segments[segment] = nil }
         }
     }
 
@@ -131,7 +136,7 @@ final class TrackPacketStore: TrackSource, @unchecked Sendable {
     func packet(after packet: TrackPacket) -> TrackPacket? {
         lock.withLock {
             guard let segment = segmentOf[packet.order], let run = segments[segment]?.shown?.packets,
-                  let at = Self.place(of: packet.order, in: run) else { return nil }
+                  let at = Self.place(of: packet.order, in: run) else { return successorInARunWrittenSince(packet) }
             if at + 1 < run.count { return run[at + 1] }
             if let next = segments[segment + 1]?.shown?.packets.first { return next }
             let later = segments.filter { $0.key > segment }.compactMap { $0.value.shown?.packets.first }
@@ -139,6 +144,19 @@ final class TrackPacketStore: TrackSource, @unchecked Sendable {
             guard let later, CMTimeCompare(later.film, CMTimeAdd(packet.film, Self.reach)) <= 0 else { return nil }
             return later
         }
+    }
+
+    /// The packet after `packet` when the run it was read from has gone, written again by a newer
+    /// producer the cache adopted meanwhile: the same packet in the new run (its time and its bytes), and
+    /// the one after it; else the first packet later in time, within `reach`. Called under the lock.
+    private func successorInARunWrittenSince(_ packet: TrackPacket) -> TrackPacket? {
+        let kept = segments.sorted { $0.key < $1.key }.flatMap { $0.value.shown?.packets ?? [] }
+        if let same = kept.firstIndex(where: { $0.film == packet.film && $0.data == packet.data }) {
+            return same + 1 < kept.count ? kept[same + 1] : nil
+        }
+        guard let later = kept.first(where: { CMTimeCompare($0.film, packet.film) > 0 }),
+              CMTimeCompare(later.film, CMTimeAdd(packet.film, Self.reach)) <= 0 else { return nil }
+        return later
     }
 
     /// Where the packet of `order` is in `run`, whose orders rise.

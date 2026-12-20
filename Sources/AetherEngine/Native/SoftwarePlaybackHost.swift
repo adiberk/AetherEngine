@@ -315,6 +315,8 @@ final class SoftwarePlaybackHost {
     private(set) var passedThrough: PassedThroughTrack?
     /// Where the demux loop hands a passed-through track's packets (the stream reads them there).
     private var passedThroughPackets: TrackPacketQueue?
+    /// A play asked waits for the stream's opening (the film orders it): the picture stands meanwhile.
+    private(set) var playWaitsForItsSound = false
 
     /// AE#923: the host's audio shaping. Active shaping keeps the track on the PCM decode, past both
     /// Atmos routes, and the decoder carries it. Set before the decoder opens.
@@ -1777,7 +1779,7 @@ final class SoftwarePlaybackHost {
         output.soundTie = AudioOutput.SoundTie(
             soundLosesNothingFrom: { [weak film] in film?.soundLosesNothingFrom },
             moved: { [weak film] reading in
-                DispatchQueue.main.async { MainActor.assumeIsolated { film?.pictureMoved(reading) } }
+                DispatchQueue.main.async { MainActor.assumeIsolated { film?.pictureMoved(reading, road: "the clock's write") } }
             })
         film.setLipSync(CMTime(seconds: audioDelaySeconds, preferredTimescale: 48_000))
         film.load(passed, asked: asked)
@@ -1796,8 +1798,10 @@ final class SoftwarePlaybackHost {
         // to end): the picture stands at its first frame meanwhile, and the film orders the play.
         if let film = passedThroughFilm, !film.playAsked() {
             stopTransport()
+            playWaitsForItsSound = true
             return
         }
+        playWaitsForItsSound = false
         renderer.recoverAfterSuspensionIfNeeded()
         audioOutput?.setPlaybackEnabled(true)
         // Resume after pause(): gate on clockArmed, not demuxLoopStarted. A rate change on the
@@ -1940,6 +1944,7 @@ final class SoftwarePlaybackHost {
     }
 
     func pause() {
+        playWaitsForItsSound = false
         passedThroughFilm?.pauseAsked()
         stopTransport()
     }

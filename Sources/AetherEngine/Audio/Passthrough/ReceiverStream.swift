@@ -84,8 +84,6 @@ final class ReceiverStream: @unchecked Sendable {
         /// The opening's silence has played to its end: a run said now loses nothing to it. Once an
         /// opening (again after `change`).
         case openingOver
-        /// The track should have played and its source had nothing: once a spell.
-        case dry
         /// The output failed and the stream has closed, and why: once.
         case failed(String)
     }
@@ -357,8 +355,8 @@ final class ReceiverStream: @unchecked Sendable {
         if piece.dry {
             counters.dry += 1
             if !wasDry {
-                EngineLog.emit("[Passthrough] stream dry: the track had nothing to lay at frame \(piece.start)", category: .engine)
-                events.async { [tell] in tell(.dry) }
+                EngineLog.emit("[Passthrough] stream dry: the track had nothing to lay at frame \(piece.start); it goes on "
+                               + "in step with the picture as soon as the source has it", category: .engine)
             }
         }
         wasDry = piece.dry

@@ -36,9 +36,6 @@ struct SoftwarePassedThroughFlowTests {
         lazy var film: PassedThroughFilm = {
             PassedThroughFilm(
                 sound: sound, soundLeavesByHDMI: { true }, picture: { [unowned self] in host?.pictureReading() },
-                after: { delay, work in
-                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(work) }
-                },
                 order: { [unowned self] order in
                     orders.append(order)
                     if order == .play { host?.play() }

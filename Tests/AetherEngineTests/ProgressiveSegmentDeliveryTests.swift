@@ -62,7 +62,7 @@ struct ProgressiveSegmentDeliveryTests {
         cache.beginInProgress(index: 5, stagingPath: staging)
         let reader = try #require(ProgressiveSegmentReader(cache: cache, index: 5, stagingPath: staging))
         #expect(reader.next() == .bytes(partial))
-        cache.abandonInProgress(index: 5)
+        cache.abandonInProgress(index: 5, epoch: 1)
         #expect(reader.next() == .abandoned)
     }
 
@@ -197,7 +197,7 @@ struct ProgressiveSegmentDeliveryTests {
 
         let abandon = Thread {
             Thread.sleep(forTimeInterval: 0.4)
-            cache.abandonInProgress(index: 1)
+            cache.abandonInProgress(index: 1, epoch: 1)
         }
         abandon.start()
         let (raw, _) = await Self.get(port: server.port, path: "/\(server.pathToken)/seg1.mp4")

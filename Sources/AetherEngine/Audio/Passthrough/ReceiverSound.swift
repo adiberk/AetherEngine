@@ -8,8 +8,9 @@ import CoreMedia
 ///
 /// Every word is taken in the order said. `open`, `close` and `outputChanged` change what plays and run one at a time, each to its end (a reset, a stream ending on a whole burst)
 /// before the next; `run`, `hold`, `mute` and `setLipSync` go to the stream at once. Heard, on a queue
-/// of the sound's own: the opening is over, the track's source ran dry where it should have played,
-/// and "this title goes to decoded sound at its place", with why.
+/// of the sound's own: the opening is over, and "this title goes to decoded sound at its place", with
+/// why. A source that runs dry is the stream's to count and log: its line lays the track again, in step,
+/// as soon as the source has it.
 protocol PassedThroughSound: AnyObject, Sendable {
     /// The one verdict for `track`: the track itself (confirmed, packs, has silence), then the carrier.
     /// Sent, its stream is open in its silence, read from `source`, and `heard` hears what follows; a
@@ -54,34 +55,95 @@ protocol PassedThroughSound: AnyObject, Sendable {
 enum ReceiverSoundHeard: Equatable, Sendable {
     /// The opening's silence has played: a run said now loses nothing to it.
     case openingOver
-    /// The track's source had nothing where the track should have played: silence until it has.
-    case dry
     /// The title goes to decoded sound at its place, and why: the carrier refused when asked again
     /// (the sound left HDMI, the output wraps in Dolby MAT or gives another rate), or the stream
     /// failed. The stream is stopped and the carrier given back already.
     case decodes(AudioPassthroughRefusal)
 }
 
-/// A passed-through title's sound: the one owner of everything the receiver hears from us, in one
-/// order: at rest, the reset, the carrier held, the stream open (silence, the track, silence...), the
-/// stream closed, the carrier given back, at rest. The stream's life is the player's: inside one player
-/// it stays open through a pause of any length, a seek, a stall, the next title and another track;
-/// every stream from rest opens behind the reset, by rule, so a rate asked away and back and whatever
-/// else the receiver heard between players never matter. Its changes are turns (`TurnLine`), each run
-/// to its end before the next, so two streams never play at once and the carrier is never given back
-/// while one plays. `OpeningSilence` is read here and nowhere else.
+/// One film's passed-through sound (`PassedThroughSound`): a caller of the process's one receiver line
+/// (`ReceiverLine`), which owns everything the receiver hears from us. Every film, on either picture
+/// path and in every engine of the process, has its own; its words reach the stream only while the
+/// stream open is its own, so a late word from a film that has gone never touches the next one's. Its
+/// mute and lip-sync offset are its own too.
 final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
-    /// The stream open now, what it carries, and who hears it.
+    /// How long a close waits for everything handed to play: twice the lead, and a second.
+    static let closeWithin = 2 * ReceiverStream.lead + 1
+
+    let line: ReceiverLine
+    private let caller: Int
+
+    /// A new caller of `line` (the process's in production, `ReceiverLine.shared`).
+    init(line: ReceiverLine) {
+        self.line = line
+        caller = line.newCaller()
+    }
+
+    /// A caller of a line of its own, on `carrier`, the reset on it, the renderer and its feed's timer:
+    /// the device's unless a test gives its own.
+    convenience init(carrier: CarrierHold, reset: (any ReceiverResetting)? = nil,
+                     makeOutput: @escaping @Sendable () -> any ReceiverOutput = { RendererOutput() },
+                     makeTicks: @escaping @Sendable () -> any FeedTicks = { TimerTicks() }) {
+        self.init(line: ReceiverLine(carrier: carrier, reset: reset, makeOutput: makeOutput, makeTicks: makeTicks))
+    }
+
+    func open(_ track: PassthroughTrack, source: any TrackSource, asked: AudioPassthrough,
+              heard: @escaping @Sendable (ReceiverSoundHeard) -> Void) async -> StreamVerdict {
+        await line.open(track, source: source, asked: asked, heard: heard, caller: caller)
+    }
+    func run(film: CMTime, atHostTime hostTime: CMTime) { line.run(film: film, atHostTime: hostTime, caller: caller) }
+    func hold() { line.hold(caller: caller) }
+    func mute(_ on: Bool) { line.mute(on, caller: caller) }
+    func setLipSync(_ offset: CMTime) { line.setLipSync(offset, caller: caller) }
+    var losesNothingFrom: CMTime? { line.stream(of: caller)?.losesNothingFrom }
+    var pictureClock: CMClock? { line.stream(of: caller)?.pictureClock }
+    func film(atHostTime hostTime: CMTime) -> CMTime? { line.film(atHostTime: hostTime, caller: caller) }
+    var counted: ReceiverStream.Counters? { line.stream(of: caller)?.counted }
+    func outputChanged() { line.outputChanged(caller: caller) }
+    func close() async { await line.close(caller: caller) }
+}
+
+/// The process's one receiver line: the one owner of everything the receiver hears from us, in one
+/// order: at rest, the reset, the carrier held, the stream open (silence, the track, silence...), the
+/// stream closed, the carrier given back, at rest. It is as wide as the carrier (`CarrierHold.shared`,
+/// one per process), so two players, in one engine or two, never overlap a close and an open: an old
+/// player's drain and carrier given back and a new one's reset and hold are turns of the same line.
+///
+/// The stream's life is its player's: a caller's stream stays open through a pause of any length, a
+/// seek, a stall, the next title and another track; another caller's open ends it on a whole burst,
+/// gives the carrier back and opens from rest behind the reset, by rule, so a rate asked away and back
+/// and whatever else the receiver heard between players never matter. A caller's close ends only its
+/// own stream, and cancels only its own open still waiting on the reset, so the order a close and
+/// another caller's open are said in never decides what plays. Its changes are turns (`TurnLine`), each
+/// run to its end before the next, so two streams never play at once and the carrier is never given
+/// back while one plays. `OpeningSilence` is read here and nowhere else.
+final class ReceiverLine: @unchecked Sendable {
+    /// The stream open now, whose it is, what it carries, and who hears it.
     private struct Opened {
         let stream: ReceiverStream
         /// Counts the streams opened, so a late word from a closed one is let go.
         let number: Int
+        let caller: Int
         var silence: SilentFrames.Silence
         var heard: @Sendable (ReceiverSoundHeard) -> Void
     }
 
-    /// How long a close waits for everything handed to play: twice the lead, and a second.
-    static let closeWithin = 2 * ReceiverStream.lead + 1
+    private static let making = NSLock()
+    nonisolated(unsafe) private static var one: ReceiverLine?
+
+    /// The process's line, made at the first use of passthrough (never while it is off), on the
+    /// process's carrier.
+    static var shared: ReceiverLine {
+        making.withLock {
+            if let one { return one }
+            let made = ReceiverLine(carrier: .shared)
+            one = made
+            return made
+        }
+    }
+
+    /// The process's line if passthrough has made it.
+    static var made: ReceiverLine? { making.withLock { one } }
 
     private let carrier: CarrierHold
     private let reset: any ReceiverResetting
@@ -95,13 +157,12 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
     private let lock = NSLock()
     private var opened: Opened?
     private var streamsOpened = 0
-    private var lipSync = CMTime.zero
-    private var muted = false
-    /// Counts the closes said, so an open that waited on the reset across one opens nothing.
-    private var closesSaid = 0
+    private var callers = 0
+    private var lipSync: [Int: CMTime] = [:]
+    private var muted: Set<Int> = []
+    /// Counts each caller's closes, so its open that waited on the reset across one opens nothing.
+    private var closesSaid: [Int: Int] = [:]
 
-    /// `carrier` and the reset on it, the renderer and its feed's timer: the device's unless a test gives
-    /// its own.
     init(carrier: CarrierHold, reset: (any ReceiverResetting)? = nil,
          makeOutput: @escaping @Sendable () -> any ReceiverOutput = { RendererOutput() },
          makeTicks: @escaping @Sendable () -> any FeedTicks = { TimerTicks() }) {
@@ -111,73 +172,73 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
         self.makeTicks = makeTicks
     }
 
-    // MARK: - What a host says
+    func newCaller() -> Int {
+        lock.withLock {
+            callers += 1
+            return callers
+        }
+    }
+
+    // MARK: - What a caller says
 
     func open(_ track: PassthroughTrack, source: any TrackSource, asked: AudioPassthrough,
-              heard: @escaping @Sendable (ReceiverSoundHeard) -> Void) async -> StreamVerdict {
+              heard: @escaping @Sendable (ReceiverSoundHeard) -> Void, caller: Int) async -> StreamVerdict {
         let sent = asked.trackVerdict(for: track)
-        let closes = lock.withLock { closesSaid }
+        let closes = lock.withLock { closesSaid[caller, default: 0] }
         return await withCheckedContinuation { (answer: CheckedContinuation<StreamVerdict, Never>) in
             turns.take { [self] in
-                answer.resume(returning: await opening(sent, source: source, heard: heard, closesWhenSaid: closes))
+                answer.resume(returning: await opening(sent, source: source, heard: heard, caller: caller, closesWhenSaid: closes))
             }
         }
     }
 
-    func run(film: CMTime, atHostTime hostTime: CMTime) {
-        let (stream, offset) = lock.withLock { (opened?.stream, lipSync) }
+    /// The stream open now if it is `caller`'s.
+    func stream(of caller: Int) -> ReceiverStream? {
+        lock.withLock { opened?.caller == caller ? opened?.stream : nil }
+    }
+
+    func run(film: CMTime, atHostTime hostTime: CMTime, caller: Int) {
+        let (stream, offset) = lock.withLock { (opened?.caller == caller ? opened?.stream : nil, lipSync[caller] ?? .zero) }
         stream?.run(film: film, atHostTime: CMTimeAdd(hostTime, offset))
     }
 
-    func hold() {
-        lock.withLock { opened?.stream }?.hold()
+    func hold(caller: Int) {
+        stream(of: caller)?.hold()
     }
 
-    func mute(_ on: Bool) {
+    func mute(_ on: Bool, caller: Int) {
         let stream = lock.withLock { () -> ReceiverStream? in
-            muted = on
-            return opened?.stream
+            if on { muted.insert(caller) } else { muted.remove(caller) }
+            return opened?.caller == caller ? opened?.stream : nil
         }
         stream?.mute(on)
     }
 
-    func setLipSync(_ offset: CMTime) {
-        lock.withLock { lipSync = offset }
+    func setLipSync(_ offset: CMTime, caller: Int) {
+        lock.withLock { lipSync[caller] = offset }
     }
 
-    var losesNothingFrom: CMTime? {
-        lock.withLock { opened?.stream }?.losesNothingFrom
-    }
-
-    var pictureClock: CMClock? {
-        lock.withLock { opened?.stream }?.pictureClock
-    }
-
-    func film(atHostTime hostTime: CMTime) -> CMTime? {
-        let (stream, offset) = lock.withLock { (opened?.stream, lipSync) }
+    func film(atHostTime hostTime: CMTime, caller: Int) -> CMTime? {
+        let (stream, offset) = lock.withLock { (opened?.caller == caller ? opened?.stream : nil, lipSync[caller] ?? .zero) }
         return stream?.film(atHostTime: CMTimeAdd(hostTime, offset))
     }
 
-    var counted: ReceiverStream.Counters? {
-        lock.withLock { opened?.stream }?.counted
-    }
-
-    func outputChanged() {
+    func outputChanged(caller: Int) {
         turns.take { [self] in
-            guard let current = lock.withLock({ opened }) else { return }
+            guard let current = lock.withLock({ opened }), current.caller == caller else { return }
             if case .refused(let why) = carrier.hold() { moveToDecoded(current, why) }
         }
     }
 
-    func close() async {
-        lock.withLock { closesSaid += 1 }
-        await turns.take { [self] in await closing() }.value
+    func close(caller: Int) async {
+        lock.withLock { closesSaid[caller, default: 0] += 1 }
+        await turns.take { [self] in await closing(caller) }.value
     }
 
     // MARK: - The turns
 
     private func opening(_ sent: StreamVerdict, source: any TrackSource, heard: @escaping @Sendable (ReceiverSoundHeard) -> Void,
-                         closesWhenSaid: Int) async -> StreamVerdict {
+                         caller: Int, closesWhenSaid: Int) async -> StreamVerdict {
         guard case .sends(let format, let silence) = sent else {
             if let kept = take() {
                 await finish(kept)
@@ -186,17 +247,24 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
             return sent
         }
         if let current = lock.withLock({ opened }) {
-            if case .refused(let why) = carrier.hold() {
-                stopAndGiveBack(current, "the carrier was refused for the next track")
-                return .decodes(why)
+            if current.caller == caller {
+                if case .refused(let why) = carrier.hold() {
+                    stopAndGiveBack(current, "the carrier was refused for the next track")
+                    return .decodes(why)
+                }
+                goOn(current, into: silence, source: source, heard: heard)
+                EngineLog.emit("[Passthrough] the stream goes on into the next \(format.rawValue) track", category: .engine)
+                return sent
             }
-            goOn(current, into: silence, source: source, heard: heard)
-            EngineLog.emit("[Passthrough] the stream goes on into the next \(format.rawValue) track", category: .engine)
-            return sent
+            // Another player's stream: it ends first, and this one opens from rest.
+            if let ended = take() {
+                await finish(ended)
+                giveBackCarrier("another player opens its own stream")
+            }
         }
         if carrier.leavesByHDMI {
             await reset.run()
-            guard lock.withLock({ closesSaid == closesWhenSaid }) else {
+            guard lock.withLock({ closesSaid[caller, default: 0] == closesWhenSaid }) else {
                 EngineLog.emit("[Passthrough] closed while the receiver's reset ran: no stream opens", category: .engine)
                 giveBackCarrier("no stream opened behind the reset")
                 return sent
@@ -206,12 +274,16 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
             giveBackCarrier("the carrier was refused")
             return .decodes(why)
         }
-        openStream(silence, source: source, heard: heard)
+        openStream(silence, source: source, heard: heard, caller: caller)
         return sent
     }
 
-    private func closing() async {
-        guard let ended = take() else { return }
+    private func closing(_ caller: Int) async {
+        lock.withLock {
+            lipSync[caller] = nil
+            muted.remove(caller)
+        }
+        guard lock.withLock({ opened?.caller == caller }), let ended = take() else { return }
         await finish(ended)
         giveBackCarrier("the player went")
     }
@@ -225,29 +297,31 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
         old.format == new.format ? OpeningSilence.warm : OpeningSilence.afterAnotherFormat
     }
 
+    /// The caller's next track on its open stream. Who hears is swapped before the stream is told, so
+    /// the new track's opening is told to the new title's listener, never the last one's.
     private func goOn(_ current: Opened, into silence: SilentFrames.Silence, source: any TrackSource,
                       heard: @escaping @Sendable (ReceiverSoundHeard) -> Void) {
+        lock.withLock {
+            opened?.silence = silence
+            opened?.heard = heard
+        }
         if current.silence == silence {
             current.stream.read(from: source)
         } else {
             current.stream.change(to: silence, source: source, opening: Self.opening(after: current.silence, before: silence))
         }
-        lock.withLock {
-            opened?.silence = silence
-            opened?.heard = heard
-        }
     }
 
     private func openStream(_ silence: SilentFrames.Silence, source: any TrackSource,
-                            heard: @escaping @Sendable (ReceiverSoundHeard) -> Void) {
+                            heard: @escaping @Sendable (ReceiverSoundHeard) -> Void, caller: Int) {
         let (number, muted) = lock.withLock { () -> (Int, Bool) in
             streamsOpened += 1
-            return (streamsOpened, self.muted)
+            return (streamsOpened, self.muted.contains(caller))
         }
         let stream = ReceiverStream(silence: silence, source: source, opening: OpeningSilence.fromCold, output: makeOutput(), ticks: makeTicks(),
                                     events: events) { [weak self] event in self?.streamSaid(event, number: number) }
         if muted { stream.mute(true) }
-        lock.withLock { opened = Opened(stream: stream, number: number, silence: silence, heard: heard) }
+        lock.withLock { opened = Opened(stream: stream, number: number, caller: caller, silence: silence, heard: heard) }
         stream.start()
     }
 
@@ -255,7 +329,6 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
         guard let current = lock.withLock({ opened }), current.number == number else { return }
         switch event {
         case .openingOver: hostCalls.async { current.heard(.openingOver) }
-        case .dry: hostCalls.async { current.heard(.dry) }
         case .failed(let why):
             turns.take { [self] in
                 guard let still = lock.withLock({ opened }), still.number == number else { return }
@@ -297,7 +370,7 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
     /// an output whose clock has stopped.
     private func finish(_ ended: Opened) async {
         let stream = ended.stream
-        events.asyncAfter(deadline: .now() + Self.closeWithin) { stream.closeNow() }
+        events.asyncAfter(deadline: .now() + ReceiverSound.closeWithin) { stream.closeNow() }
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             stream.close { done.resume() }
         }

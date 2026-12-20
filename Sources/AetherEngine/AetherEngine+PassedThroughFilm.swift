@@ -38,20 +38,27 @@ extension AetherEngine {
         passedThroughFilm?.nextTitle()
     }
 
-    /// The player goes (a final stop): the stream ends on a whole burst and the carrier is given back.
+    /// The player goes (a final stop): the film is let go at once, so a load right after makes its own,
+    /// and its stream ends on a whole burst and the carrier is given back on the process's one line,
+    /// before any later open of another film (`ReceiverLine`).
     func closePassedThroughFilm() {
-        Task { await endPassedThroughFilm() }
+        guard let film = detachPassedThroughFilm() else { return }
+        Task { await film.close() }
     }
 
     /// The stream ends on a whole burst, the carrier is given back and the film goes: at a final stop,
     /// and before a title whose sound an audio-only host plays. A title with a picture after that opens
     /// a new one, from rest.
     func endPassedThroughFilm() async {
-        guard let film = passedThroughFilm else { return }
+        await detachPassedThroughFilm()?.close()
+    }
+
+    private func detachPassedThroughFilm() -> PassedThroughFilm? {
+        guard let film = passedThroughFilm else { return nil }
         passedThroughFilm = nil
         nativeHost?.passedThroughFilm = nil
         softwareHost?.passedThroughFilm = nil
-        await film.close()
+        return film
     }
 
     /// The lip-sync offset of a passed-through title: from the next run, no reload. False when the title
@@ -64,12 +71,9 @@ extension AetherEngine {
 
     private func makePassedThroughFilm() -> PassedThroughFilm {
         let film = PassedThroughFilm(
-            sound: ReceiverSound(carrier: .shared),
+            sound: ReceiverSound(line: .shared),
             soundLeavesByHDMI: { CarrierHold.shared.leavesByHDMI },
             picture: { [weak self] in self?.filmsHostReading() },
-            after: { delay, work in
-                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(work) }
-            },
             order: { [weak self] order in self?.passedThroughFilmOrdered(order) })
         passedThroughFilm = film
         return film
@@ -78,7 +82,14 @@ extension AetherEngine {
     private func passedThroughFilmOrdered(_ order: PassedThroughFilm.Order) {
         switch order {
         case .play:
-            if let host = softwareHost, host.passedThroughFilm != nil { host.play() } else { nativeHost?.play() }
+            if let host = softwareHost, host.passedThroughFilm != nil {
+                host.play()
+                hasTransportRolled = true
+            } else {
+                nativeHost?.play()
+            }
+        case .followSoundClock:
+            nativeHost?.followSoundClock()
         case .decode(let why):
             moveToDecodedSound(why)
         case .passThroughAgain:
@@ -86,6 +97,12 @@ extension AetherEngine {
                            category: .engine)
             reloadAtItsPlace()
         }
+    }
+
+    /// A software title's play was asked: while it waits for its stream's opening the picture stands, so
+    /// the phase reads loading, never playing, until the film orders the play (AE#440's roll, for this path).
+    func softwarePlayAsked() {
+        if softwareHost?.playWaitsForItsSound == true { hasTransportRolled = false }
     }
 
     /// The picture now, from the host that plays it.
