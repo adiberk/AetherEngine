@@ -342,7 +342,7 @@ final class ReceiverLine: @unchecked Sendable {
     /// The opening between one silence and the next on a stream the receiver is decoding: another
     /// format's was heard to need five seconds; the same format in another layout the three a decoding
     /// receiver was heard to need (not heard apart).
-    private static func opening(after old: SilentFrames.Silence, before new: SilentFrames.Silence) -> TimeInterval {
+    static func opening(after old: SilentFrames.Silence, before new: SilentFrames.Silence) -> TimeInterval {
         old.format == new.format ? OpeningSilence.warm : OpeningSilence.afterAnotherFormat
     }
 

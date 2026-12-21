@@ -42,7 +42,7 @@ struct IEC61937Packer {
     // E-AC-3: frames gathered until the burst holds six audio blocks.
     private var eac3Held = Data()
     private var eac3Count = 0
-    // DTS: frames still sent core only after one overflowed its burst.
+    // DTS-HD: frames still sent core only after one overflowed its burst.
     private var dtsCoreOnlyLeft = 0
     private var mat: MATFramer
 
@@ -68,8 +68,8 @@ struct IEC61937Packer {
             return Packed(bursts: packAC3(packet).map { [$0] } ?? [], took: true)
         case .dolbyDigitalPlus:
             return Packed(bursts: packEAC3(packet).map { [$0] } ?? [], took: true)
-        case .dts:
-            let burst = packDTS(packet)
+        case .dts, .dtsHD:
+            let burst = packDTS(packet, whole: format == .dtsHD)
             return Packed(bursts: burst.map { [$0] } ?? [], took: burst != nil)
         case .trueHD:
             let bursts = mat.frames(from: packet).map(Self.matBurst)
@@ -159,10 +159,12 @@ struct IEC61937Packer {
     /// The core's sampling frequencies by SFREQ.
     private static let dtsRates = [0, 8000, 16000, 32000, 0, 0, 11025, 22050, 44100, 0, 0, 12000, 24000, 48000, 96000, 192000]
     private static let dtsStartCode: [UInt8] = [0x01, 0, 0, 0, 0, 0, 0, 0, 0xFE, 0xFE]
-    /// Seconds an overflowing frame sends the core alone for, before the whole frame is tried again.
+    /// Seconds an overflowing DTS-HD frame sends the core alone for, before the whole frame is tried again.
     static let dtsCoreOnlySeconds = 60
 
-    private mutating func packDTS(_ frame: UnsafeRawBufferPointer) -> Data? {
+    /// A DTS frame in its type IV burst: its core alone for `.dts` (whatever else the frame carries never
+    /// reaches the receiver), the whole frame for `.dtsHD`.
+    private mutating func packDTS(_ frame: UnsafeRawBufferPointer, whole: Bool) -> Data? {
         // A big-endian core frame first: the sync word, then NBLKS, FSIZE and SFREQ. Anything else (no
         // core, a 14-bit or little-endian one) isn't packed; `PassthroughFormat.packs` keeps DTS
         // Express from ever being sent.
@@ -177,11 +179,11 @@ struct IEC61937Packer {
         guard let subtype = [512: 0, 1024: 1, 2048: 2, 4096: 3, 8192: 4, 16384: 5][periodFrames] else { return nil }
         let period = periodFrames * Carrier.bytesPerFrame
 
-        var size = frame.count
-        if Self.dtsStartCode.count + 2 + size > period - Self.preambleBytes {
+        var size = whole ? frame.count : min(coreSize, frame.count)
+        if whole, Self.dtsStartCode.count + 2 + size > period - Self.preambleBytes {
             dtsCoreOnlyLeft = sampleRate * Self.dtsCoreOnlySeconds / samples
         }
-        if dtsCoreOnlyLeft > 0 {
+        if whole, dtsCoreOnlyLeft > 0 {
             size = min(coreSize, frame.count)
             dtsCoreOnlyLeft -= 1
         }

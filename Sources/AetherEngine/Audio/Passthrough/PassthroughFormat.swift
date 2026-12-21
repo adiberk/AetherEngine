@@ -14,8 +14,14 @@ public enum PassthroughFormat: String, Sendable, Hashable, CaseIterable, Codable
     case dolbyDigital
     /// Dolby Digital Plus (E-AC-3), Atmos (JOC) included: the standard burst at 4x the stream's rate.
     case dolbyDigitalPlus
-    /// DTS, DTS-HD Master Audio and DTS:X: the type IV burst at 192 kHz (IEC 61937-5).
+    /// DTS's core formats (DTS Digital Surround, DTS-ES, DTS 96/24): the core alone in the type IV
+    /// burst at 192 kHz (IEC 61937-5). Whatever else a frame carries never reaches the receiver.
     case dts
+    /// DTS-HD Master Audio, DTS-HD High Resolution and DTS:X: each frame whole (the core and its
+    /// extension substream) in the type IV burst at 192 kHz. A receiver that decodes DTS's core may
+    /// not decode these (one bar heard plays the core and is silent on whole frames), so a host
+    /// confirms the two apart.
+    case dtsHD
     /// Dolby TrueHD, Atmos included, in MAT frames packed four times tighter than the standard
     /// eight-channel carrier allows for; whether a receiver takes that pace is the receiver's.
     case trueHD

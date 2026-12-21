@@ -6,8 +6,9 @@ public enum AudioPassthroughRefusal: Sendable, Equatable {
     /// The track's format is passed through, but not one the host confirmed.
     case notConfirmed(PassthroughFormat)
     /// This track of a confirmed format can't be packed on the carrier (Dolby Digital or Plus at 44.1
-    /// or 32 kHz, DTS Express, DTS at another rate), or has no silence for the receiver's stream
-    /// (TrueHD at any rate but 48 kHz).
+    /// or 32 kHz, DTS Express, DTS or DTS-HD at another rate, a DTS track whose profile wasn't read so
+    /// core and HD can't be told apart), or has no silence for the receiver's stream (TrueHD at any
+    /// rate but 48 kHz).
     case notThisStream(PassthroughFormat)
     /// The carrier is held, and the packer or its muxer couldn't be built for this track.
     case couldNotStart(PassthroughFormat)
@@ -76,7 +77,7 @@ extension AudioPassthrough {
     /// (`CarrierHold.hold()`), so a track that decodes anyway never runs the reset nor writes
     /// the session.
     func trackVerdict(for track: PassthroughTrack) -> StreamVerdict {
-        guard let format = PassthroughFormat.of(codecID: track.codecID) else { return .notAFormat }
+        guard let format = PassthroughFormat.of(codecID: track.codecID, profile: track.profile) else { return .notAFormat }
         guard formats.contains(format) else { return .decodes(.notConfirmed(format)) }
         guard format.packs(sampleRate: track.sampleRate, profile: track.profile) else { return .decodes(.notThisStream(format)) }
         guard let silence = SilentFrames.silence(for: format, sampleRate: Int(track.sampleRate), channels: Int(track.channels)) else {
@@ -88,25 +89,42 @@ extension AudioPassthrough {
 
 /// How FFmpeg's streams map onto the formats.
 extension PassthroughFormat {
-    /// The format a track of `codecID` is sent as, or nil for a codec that is never passed through.
-    static func of(codecID: AVCodecID) -> PassthroughFormat? {
+    /// The format a track of `codecID` and FFmpeg's `profile` is sent as, or nil for a codec that is
+    /// never passed through. A DTS track is `.dtsHD` when its profile is one whose frames carry an HD
+    /// asset in the extension substream, `.dts` otherwise: the profile is FFmpeg's own reading of the
+    /// first frames' extension substream (its parser's, run whenever stream info is read, which every
+    /// playback open does), so a frame whose extension FFmpeg can't read is a core track here, as it is
+    /// to FFmpeg's decoder. A profile not read (no stream info) is `.dts` and never packs.
+    static func of(codecID: AVCodecID, profile: Int32) -> PassthroughFormat? {
         switch codecID {
         case AV_CODEC_ID_AC3: return .dolbyDigital
         case AV_CODEC_ID_EAC3: return .dolbyDigitalPlus
-        case AV_CODEC_ID_DTS: return .dts
+        case AV_CODEC_ID_DTS: return dtsHDProfiles.contains(profile) ? .dtsHD : .dts
         case AV_CODEC_ID_TRUEHD: return .trueHD
         default: return nil
         }
     }
 
+    /// DTS's core or DTS-HD: both are timed by the core, and its one silence stands in for both.
+    var isDTS: Bool { self == .dts || self == .dtsHD }
+
+    /// FFmpeg's DTS profiles with an HD asset (DTS Express has no core, and never packs).
+    static let dtsHDProfiles: Set<Int32> = [AV_PROFILE_DTS_HD_HRA, AV_PROFILE_DTS_HD_MA, AV_PROFILE_DTS_HD_MA_X,
+                                            AV_PROFILE_DTS_HD_MA_X_IMAX, AV_PROFILE_DTS_EXPRESS]
+    /// FFmpeg's DTS core profiles: the core, with the core's own extensions (ES, 96/24) inside it.
+    static let dtsCoreProfiles: Set<Int32> = [AV_PROFILE_DTS, AV_PROFILE_DTS_ES, AV_PROFILE_DTS_96_24]
+
     /// Whether a stream of this format at `sampleRate`, of FFmpeg's `profile`, packs whole bursts on
     /// the carrier. Dolby Digital and Plus last a whole number of carrier frames only at 48 kHz (44.1
-    /// and 32 kHz frames don't), and DTS needs a core the packer reads (DTS Express has none) at a rate
-    /// whose blocks fill a type IV period (48 or 96 kHz). TrueHD's MAT frames are its own time.
+    /// and 32 kHz frames don't), and DTS and DTS-HD need a core the packer reads (DTS Express has none)
+    /// at a rate whose blocks fill a type IV period (48 or 96 kHz), and a profile read as one of their
+    /// own (a DTS track whose profile wasn't read is never told core from HD, so it decodes). TrueHD's
+    /// MAT frames are its own time.
     func packs(sampleRate: Int32, profile: Int32) -> Bool {
         switch self {
         case .dolbyDigital, .dolbyDigitalPlus: return sampleRate == 48_000
-        case .dts: return profile != AV_PROFILE_DTS_EXPRESS && (sampleRate == 48_000 || sampleRate == 96_000)
+        case .dts: return Self.dtsCoreProfiles.contains(profile) && (sampleRate == 48_000 || sampleRate == 96_000)
+        case .dtsHD: return profile != AV_PROFILE_DTS_EXPRESS && (sampleRate == 48_000 || sampleRate == 96_000)
         case .trueHD: return true
         }
     }

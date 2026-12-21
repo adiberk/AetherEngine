@@ -69,7 +69,8 @@ final class ReceiverSoundTests: XCTestCase {
     private lazy var reset = FakeReset(session.log)
     private let asked = AudioPassthrough(formats: Set(PassthroughFormat.allCases))
     private static let dolbyPlus = PassthroughTrack(codecID: AV_CODEC_ID_EAC3, sampleRate: 48_000, profile: 0, channels: 6)
-    private static let dts = PassthroughTrack(codecID: AV_CODEC_ID_DTS, sampleRate: 48_000, profile: 0, channels: 6)
+    private static let dts = PassthroughTrack(codecID: AV_CODEC_ID_DTS, sampleRate: 48_000, profile: AV_PROFILE_DTS, channels: 6)
+    private static let dtsHD = PassthroughTrack(codecID: AV_CODEC_ID_DTS, sampleRate: 48_000, profile: AV_PROFILE_DTS_HD_MA, channels: 6)
     private static let trueHD96 = PassthroughTrack(codecID: AV_CODEC_ID_TRUEHD, sampleRate: 96_000, profile: 0, channels: 6)
     /// The session's ask that gives the carrier back: the rate, channels and multichannel from before.
     private static let givenBack = "put back true 48000 6"
@@ -214,6 +215,15 @@ final class ReceiverSoundTests: XCTestCase {
         await closing.value
         session.leavesByHDMI = false
         XCTAssertFalse(first.opensFromRest, "off HDMI no reset runs")
+    }
+
+    /// DTS's core and DTS-HD are two formats on the stream: from a track of one to a track of the other
+    /// the stream changes silence with another format's opening, never going on in the same silence.
+    func testFromDTSToDTSHDIsAnotherFormatsOpening() {
+        guard case .sends(_, let core) = asked.trackVerdict(for: Self.dts),
+              case .sends(_, let hd) = asked.trackVerdict(for: Self.dtsHD) else { return XCTFail("not sent") }
+        XCTAssertNotEqual(core, hd, "the same silence: the next track goes on with no opening")
+        XCTAssertEqual(ReceiverLine.opening(after: core, before: hd), OpeningSilence.afterAnotherFormat)
     }
 
     // MARK: - One word at a time

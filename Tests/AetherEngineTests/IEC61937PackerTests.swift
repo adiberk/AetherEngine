@@ -62,7 +62,7 @@ final class IEC61937PackerTests: XCTestCase {
         let packets = try PassthroughClip.packets(clip.source)
         XCTAssertTrue(packets.allSatisfy { $0.count > 2048 && $0.range(of: Data([0x64, 0x58, 0x20, 0x25])) != nil },
                       "each packet carries its extension substream")
-        let bursts = Self.pack(packets, as: .dts)
+        let bursts = Self.pack(packets, as: .dtsHD)
         // The inner length (after the ten-byte start code), word-swapped: the whole HD frame.
         XCTAssertEqual(Int(bursts[0][19]) << 8 | Int(bursts[0][18]), packets[0].count)
         assertIsFFmpegs(bursts.reduce(Data(), +), clip)
@@ -88,14 +88,14 @@ final class IEC61937PackerTests: XCTestCase {
             let source = URL(fileURLWithPath: folder).appendingPathComponent(name)
             let demuxer = Demuxer()
             try demuxer.open(url: source)
-            let codec = demuxer.stream(at: demuxer.firstAudioStreamIndexByType)?.pointee.codecpar.pointee.codec_id ?? AV_CODEC_ID_NONE
+            let par = demuxer.stream(at: demuxer.firstAudioStreamIndexByType)?.pointee.codecpar.pointee
             demuxer.close()
-            guard let format = PassthroughFormat.of(codecID: codec) else { continue }
+            guard let par, let format = PassthroughFormat.of(codecID: par.codec_id, profile: par.profile) else { continue }
             let reference = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).spdif")
             let run = Process()
             run.executableURL = URL(fileURLWithPath: ffmpeg)
             run.arguments = ["-hide_banner", "-loglevel", "fatal", "-y", "-i", source.path, "-map", "0:a:0", "-c:a", "copy", "-f", "spdif"]
-                + (format == .dts ? ["-dtshd_rate", "192000"] : []) + [reference.path]
+                + (format.isDTS ? ["-dtshd_rate", "192000"] : []) + [reference.path]
             try run.run()
             run.waitUntilExit()
             XCTAssertEqual(run.terminationStatus, 0, name)
@@ -200,8 +200,16 @@ final class IEC61937PackerTests: XCTestCase {
         return frame
     }
 
-    func testAnOverflowingDTSFrameSendsItsCoreForAMinute() {
-        var packer = IEC61937Packer(format: .dts)
+    /// DTS's core alone: the DTS-HD clip (the DTS clip's core frames, each with an extension substream
+    /// after it) sent as `.dts` is FFmpeg's bursts of the core clip, byte for byte, so nothing past a
+    /// frame's core ever reaches a receiver confirmed for DTS alone.
+    func testDTSSendsTheCoreAloneWhateverAFrameCarries() throws {
+        let packets = try PassthroughClip.packets(try clip("passthrough-dtshd").source)
+        assertIsFFmpegs(Self.pack(packets, as: .dts).reduce(Data(), +), try clip("passthrough-dts"))
+    }
+
+    func testAnOverflowingDTSHDFrameSendsItsCoreForAMinute() {
+        var packer = IEC61937Packer(format: .dtsHD)
         let big = Self.dtsFrame(coreSize: 1006, total: 9000)   // past the 8,192-byte burst
         let bursts = big.withUnsafeBytes { packer.pack($0) }.bursts
         XCTAssertEqual(bursts.count, 1)
@@ -254,7 +262,7 @@ final class IEC61937PackerTests: XCTestCase {
     // MARK: - What is sent
 
     func testOnlyConfirmedFormatsGoOutEachAtARateThatPacks() {
-        let asked = AudioPassthrough(formats: [.dolbyDigital, .dolbyDigitalPlus, .dts, .trueHD])
+        let asked = AudioPassthrough(formats: Set(PassthroughFormat.allCases))
         func verdict(_ codec: AVCodecID, _ rate: Int32, _ profile: Int32 = 0,
                      of passthrough: AudioPassthrough? = nil) -> StreamVerdict {
             (passthrough ?? asked).trackVerdict(for: PassthroughTrack(codecID: codec, sampleRate: rate, profile: profile, channels: 2))
@@ -264,8 +272,9 @@ final class IEC61937PackerTests: XCTestCase {
             return nil
         }
         XCTAssertEqual(sent(verdict(AV_CODEC_ID_AC3, 48_000)), .dolbyDigital)
-        XCTAssertEqual(sent(verdict(AV_CODEC_ID_DTS, 48_000, AV_PROFILE_DTS_HD_MA)), .dts)
-        XCTAssertEqual(sent(verdict(AV_CODEC_ID_DTS, 96_000, AV_PROFILE_DTS_HD_MA)), .dts)
+        XCTAssertEqual(sent(verdict(AV_CODEC_ID_DTS, 48_000, AV_PROFILE_DTS)), .dts)
+        XCTAssertEqual(sent(verdict(AV_CODEC_ID_DTS, 48_000, AV_PROFILE_DTS_HD_MA)), .dtsHD)
+        XCTAssertEqual(sent(verdict(AV_CODEC_ID_DTS, 96_000, AV_PROFILE_DTS_HD_MA)), .dtsHD)
         XCTAssertEqual(sent(verdict(AV_CODEC_ID_TRUEHD, 48_000)), .trueHD)
         XCTAssertEqual(verdict(AV_CODEC_ID_EAC3, 48_000, of: AudioPassthrough(formats: [.dolbyDigital])),
                        .decodes(.notConfirmed(.dolbyDigitalPlus)))
@@ -273,7 +282,7 @@ final class IEC61937PackerTests: XCTestCase {
         // No whole period on the carrier, no core to pack, or no silence of its own: decoded, never silent.
         XCTAssertEqual(verdict(AV_CODEC_ID_AC3, 44_100), .decodes(.notThisStream(.dolbyDigital)))
         XCTAssertEqual(verdict(AV_CODEC_ID_EAC3, 32_000), .decodes(.notThisStream(.dolbyDigitalPlus)))
-        XCTAssertEqual(verdict(AV_CODEC_ID_DTS, 48_000, AV_PROFILE_DTS_EXPRESS), .decodes(.notThisStream(.dts)))
+        XCTAssertEqual(verdict(AV_CODEC_ID_DTS, 48_000, AV_PROFILE_DTS_EXPRESS), .decodes(.notThisStream(.dtsHD)))
         XCTAssertEqual(verdict(AV_CODEC_ID_DTS, 44_100, AV_PROFILE_DTS), .decodes(.notThisStream(.dts)))
         XCTAssertEqual(verdict(AV_CODEC_ID_TRUEHD, 96_000), .decodes(.notThisStream(.trueHD)))
     }

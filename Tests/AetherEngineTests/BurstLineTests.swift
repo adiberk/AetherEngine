@@ -69,7 +69,7 @@ final class BurstLineTests: XCTestCase {
     private static let dolbyPlus = { try! Track("passthrough-eac3", as: .dolbyDigitalPlus) }()
     private static let formats: [(String, PassthroughFormat)] = [
         ("passthrough-ac3", .dolbyDigital), ("passthrough-eac3", .dolbyDigitalPlus),
-        ("passthrough-dts", .dts), ("passthrough-dtshd", .dts),
+        ("passthrough-dts", .dts), ("passthrough-dtshd", .dtsHD),
     ]
 
     // MARK: - The stream
@@ -156,7 +156,7 @@ final class BurstLineTests: XCTestCase {
     /// half its period; every frame of silence the line cuts is held to it, as the packer packs it and
     /// as the reader reads it.
     func testEverySilentBurstFillsAtMostHalfItsPeriod() {
-        for format in [PassthroughFormat.dolbyDigital, .dolbyDigitalPlus, .dts] {
+        for format in [PassthroughFormat.dolbyDigital, .dolbyDigitalPlus, .dts, .dtsHD] {
             for layout in [SilentFrames.Layout.stereo, .surround51] {
                 var packer = IEC61937Packer(format: format)
                 let burst = SilentFrames.frame(format, layout).withUnsafeBytes { packer.pack($0).bursts[0] }
@@ -332,7 +332,7 @@ final class BurstLineTests: XCTestCase {
     /// burst whole, then the new format's silence for its opening, then the new track on its anchor.
     func testAnotherFormatOpensWithItsOwnSilenceAfterTheLastWholeBurst() throws {
         let track = Self.dolbyPlus
-        let dts = try Track("passthrough-dtshd", as: .dts, numberedFrom: 100_000, times: 40)
+        let dts = try Track("passthrough-dtshd", as: .dtsHD, numberedFrom: 100_000, times: 40)
         var stream = Stream(track.silence, source: track.source())
         stream.line.run(from: stream.anchor(film: 0, ahead: stream.line.trackMayStart))
         stream.play(4)

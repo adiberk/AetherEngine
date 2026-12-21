@@ -69,7 +69,7 @@ final class SilentFramesTests: XCTestCase {
     /// frame of it (7.1 Dolby Digital Plus, mono); DTS has the one 5.1 core frame whatever its layout.
     func testATracksSilenceIsInItsLayoutOr51() throws {
         for (clip, format) in [("passthrough-ac3", PassthroughFormat.dolbyDigital), ("passthrough-eac3", .dolbyDigitalPlus),
-                               ("passthrough-dts", .dts), ("passthrough-dtshd", .dts), ("passthrough-truehd", .trueHD)] {
+                               ("passthrough-dts", .dts), ("passthrough-dtshd", .dtsHD), ("passthrough-truehd", .trueHD)] {
             let first = try XCTUnwrap(PassthroughClip.packets(PassthroughClip.url("\(clip).mka")).first)
             XCTAssertEqual(SilentFrameHeader.layout(of: [UInt8](first), format: format), .surround51, clip)
             let silence = try PassthroughClip.silence("\(clip).mka", as: format)
@@ -84,6 +84,7 @@ final class SilentFramesTests: XCTestCase {
             }
         }
         XCTAssertEqual(SilentFrames.silence(for: .dts, sampleRate: 48_000, channels: 2)?.layout, .surround51, "the one DTS frame")
+        XCTAssertEqual(SilentFrames.silence(for: .dtsHD, sampleRate: 48_000, channels: 8)?.frame, SilentFrames.dts51, "the core's silence")
     }
 
     /// A track at a rate there is no frame of gets no silence: silence at another rate was never heard,
@@ -91,7 +92,7 @@ final class SilentFramesTests: XCTestCase {
     /// parameters carries a 48 kHz core, which its bursts are timed by, and gets the core's silence (a
     /// DTS track at a rate that doesn't pack never reaches the silence: the verdict asks `packs` first).
     func testATrackAtARateThereIsNoFrameOfGetsNoSilence() {
-        for format in [PassthroughFormat.dolbyDigital, .dolbyDigitalPlus, .dts, .trueHD] {
+        for format in PassthroughFormat.allCases {
             XCTAssertNotNil(SilentFrames.silence(for: format, sampleRate: 48_000, channels: 6), "\(format) at 48 kHz")
         }
         XCTAssertNil(SilentFrames.silence(for: .dolbyDigital, sampleRate: 44_100, channels: 6))
@@ -99,5 +100,6 @@ final class SilentFramesTests: XCTestCase {
         XCTAssertNil(SilentFrames.silence(for: .trueHD, sampleRate: 96_000, channels: 6))
         XCTAssertNil(SilentFrames.silence(for: .trueHD, sampleRate: 44_100, channels: 6))
         XCTAssertEqual(SilentFrames.silence(for: .dts, sampleRate: 96_000, channels: 6)?.frame, SilentFrames.dts51)
+        XCTAssertEqual(SilentFrames.silence(for: .dtsHD, sampleRate: 96_000, channels: 6)?.frame, SilentFrames.dts51)
     }
 }

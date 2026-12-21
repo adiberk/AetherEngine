@@ -35,17 +35,17 @@ enum SilentFrames {
     /// The silence for a track of `format` whose stream is at `sampleRate` with `channels`, as its codec
     /// parameters say: stereo for two channels, 5.1 for every other layout (it stands in where there is no
     /// frame of the track's own: 7.1 Dolby Digital Plus, which the encoder can't make, mono, 7.1 TrueHD);
-    /// none where the rate its bursts are timed by isn't `rate`. A DTS track's bursts are timed by its
-    /// core, which the parameters don't give: every DTS track that packs (48 or 96 kHz by its parameters,
-    /// `PassthroughFormat.packs`, asked first: DTS 96/24 and DTS-HD at 96 kHz carry a 48 kHz core) takes
-    /// the 48 kHz core's silence, the one DTS frame there is.
+    /// none where the rate its bursts are timed by isn't `rate`. A DTS or DTS-HD track's bursts are timed
+    /// by its core, which the parameters don't give: every such track that packs (48 or 96 kHz by its
+    /// parameters, `PassthroughFormat.packs`, asked first: DTS 96/24 and DTS-HD at 96 kHz carry a 48 kHz
+    /// core) takes the 48 kHz core's silence, the one DTS frame there is, under its own format.
     static func silence(for format: PassthroughFormat, sampleRate: Int, channels: Int) -> Silence? {
-        guard format == .dts || sampleRate == rate else {
+        guard format.isDTS || sampleRate == rate else {
             EngineLog.emit("[Passthrough] no silent \(format.rawValue) frame at this track's rate (\(sampleRate)): only \(rate) Hz",
                            category: .session)
             return nil
         }
-        let layout: Layout = channels == 2 && format != .dts ? .stereo : .surround51
+        let layout: Layout = channels == 2 && !format.isDTS ? .stereo : .surround51
         return Silence(format: format, layout: layout, frame: frame(format, layout))
     }
 
@@ -55,7 +55,7 @@ enum SilentFrames {
         case (.dolbyDigital, .stereo): return dolbyDigitalStereo
         case (.dolbyDigitalPlus, .surround51): return dolbyDigitalPlus51
         case (.dolbyDigitalPlus, .stereo): return dolbyDigitalPlusStereo
-        case (.dts, _): return dts51
+        case (.dts, _), (.dtsHD, _): return dts51
         case (.trueHD, .surround51): return trueHD51
         case (.trueHD, .stereo): return trueHDStereo
         }

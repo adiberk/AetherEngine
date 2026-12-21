@@ -25,7 +25,7 @@ enum SilentFrameHeader {
             let size = ((Int(frame[2]) & 7) << 8 | Int(frame[3])) * 2 + 2
             if frame.count > size + 2, frame[size] == 0x0B, frame[size + 1] == 0x77, frame[size + 2] >> 6 == 1 { return nil }
             return channels(acmod: Int(frame[4] >> 1 & 7), lfe: frame[4] & 1 == 1)
-        case .dts:
+        case .dts, .dtsHD:
             // The core's AMODE (three fronts and two surrounds) and LFF.
             guard frame.count > 10, frame[0] == 0x7F, frame[1] == 0xFE, frame[2] == 0x80, frame[3] == 0x01 else { return nil }
             let amode = (Int(frame[7]) & 0x0F) << 2 | Int(frame[8]) >> 6

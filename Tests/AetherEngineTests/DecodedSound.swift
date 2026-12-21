@@ -13,7 +13,7 @@ struct DecodedSound {
         let id: AVCodecID = switch format {
         case .dolbyDigital: AV_CODEC_ID_AC3
         case .dolbyDigitalPlus: AV_CODEC_ID_EAC3
-        case .dts: AV_CODEC_ID_DTS
+        case .dts, .dtsHD: AV_CODEC_ID_DTS
         case .trueHD: AV_CODEC_ID_TRUEHD
         }
         let codec = try XCTUnwrap(avcodec_find_decoder(id))
