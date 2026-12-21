@@ -42,8 +42,6 @@ struct IEC61937Packer {
     // E-AC-3: frames gathered until the burst holds six audio blocks.
     private var eac3Held = Data()
     private var eac3Count = 0
-    // DTS-HD: frames still sent core only after one overflowed its burst.
-    private var dtsCoreOnlyLeft = 0
     private var mat = MATFramer()
 
     init(format: PassthroughFormat) {
@@ -79,7 +77,6 @@ struct IEC61937Packer {
     mutating func reset() {
         eac3Held.removeAll(keepingCapacity: true)
         eac3Count = 0
-        dtsCoreOnlyLeft = 0
         mat.reset()
     }
 
@@ -157,12 +154,11 @@ struct IEC61937Packer {
     /// The core's sampling frequencies by SFREQ.
     private static let dtsRates = [0, 8000, 16000, 32000, 0, 0, 11025, 22050, 44100, 0, 0, 12000, 24000, 48000, 96000, 192000]
     private static let dtsStartCode: [UInt8] = [0x01, 0, 0, 0, 0, 0, 0, 0, 0xFE, 0xFE]
-    /// Seconds an overflowing DTS-HD frame sends the core alone for, before the whole frame is tried again.
-    static let dtsCoreOnlySeconds = 60
-
     /// A DTS frame in its type IV burst: its core alone for `.dts` (whatever else the frame carries never
-    /// reaches the receiver), the whole frame for `.dtsHD`.
-    private mutating func packDTS(_ frame: UnsafeRawBufferPointer, whole: Bool) -> Data? {
+    /// reaches the receiver), the whole frame for `.dtsHD`, or that frame's core alone when the whole
+    /// frame doesn't fit its burst, the next frame whole again: a hold of the core after an overflow only
+    /// kept a Denon X1800H on plain DTS (upstream issue 1302, its change 1339).
+    private func packDTS(_ frame: UnsafeRawBufferPointer, whole: Bool) -> Data? {
         // A big-endian core frame first: the sync word, then NBLKS, FSIZE and SFREQ. Anything else (no
         // core, a 14-bit or little-endian one) isn't packed; `PassthroughFormat.packs` keeps DTS
         // Express from ever being sent.
@@ -177,14 +173,8 @@ struct IEC61937Packer {
         guard let subtype = [512: 0, 1024: 1, 2048: 2, 4096: 3, 8192: 4, 16384: 5][periodFrames] else { return nil }
         let period = periodFrames * Carrier.twoChannel.bytesPerFrame
 
-        var size = whole ? frame.count : min(coreSize, frame.count)
-        if whole, Self.dtsStartCode.count + 2 + size > period - Self.preambleBytes {
-            dtsCoreOnlyLeft = sampleRate * Self.dtsCoreOnlySeconds / samples
-        }
-        if whole, dtsCoreOnlyLeft > 0 {
-            size = min(coreSize, frame.count)
-            dtsCoreOnlyLeft -= 1
-        }
+        let fits = Self.dtsStartCode.count + 2 + frame.count <= period - Self.preambleBytes
+        let size = whole && fits ? frame.count : min(coreSize, frame.count)
         var payload = Self.dtsStartCode
         payload.append(UInt8(size >> 8))
         payload.append(UInt8(size & 0xFF))

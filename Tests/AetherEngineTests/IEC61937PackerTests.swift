@@ -164,7 +164,11 @@ final class IEC61937PackerTests: XCTestCase {
         assertIsFFmpegs(Self.pack(packets, as: .dts).reduce(Data(), +), try clip("passthrough-dts"))
     }
 
-    func testAnOverflowingDTSHDFrameSendsItsCoreForAMinute() {
+    /// A DTS-HD frame too big for its burst goes as its core, that frame alone; the next frame that fits
+    /// goes whole again. A hold of the core after an overflow only kept a Denon X1800H on plain DTS (at
+    /// 10 s, for 37 s; upstream issue 1302, its change 1339), and DTS:X tracks overflow on 16 to 57 % of
+    /// their frames.
+    func testAnOverflowingDTSHDFrameSendsItsCoreAloneAndTheNextFrameWhole() {
         var packer = IEC61937Packer(format: .dtsHD)
         let big = Self.dtsFrame(coreSize: 1006, total: 9000)   // past the 8,192-byte burst
         let bursts = big.withUnsafeBytes { packer.pack($0) }.bursts
@@ -172,13 +176,9 @@ final class IEC61937PackerTests: XCTestCase {
         XCTAssertEqual(bursts[0].count, 8192)
         // The inner length (after the ten-byte start code), word-swapped: the core's 1,006 bytes.
         XCTAssertEqual(Int(bursts[0][19]) << 8 | Int(bursts[0][18]), 1006)
-        // A frame that would fit is still cut to its core while the minute runs.
         let fits = Self.dtsFrame(coreSize: 1006, total: 4000)
         let next = fits.withUnsafeBytes { packer.pack($0) }.bursts
-        XCTAssertEqual(Int(next[0][19]) << 8 | Int(next[0][18]), 1006)
-        packer.reset()
-        let after = fits.withUnsafeBytes { packer.pack($0) }.bursts
-        XCTAssertEqual(Int(after[0][19]) << 8 | Int(after[0][18]), 4000)
+        XCTAssertEqual(Int(next[0][19]) << 8 | Int(next[0][18]), 4000, "the next frame that fits goes whole")
     }
 
     func testADTSFrameWithNoCoreItReadsIsNotTaken() {
