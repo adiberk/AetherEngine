@@ -47,7 +47,10 @@ struct Carrier: Equatable, Sendable {
     /// Whether the route's maximum is read, from a session made active with the shape's multichannel
     /// setting, before anything else is asked, and the shape refused with nothing asked past it (the
     /// hold and the reset alike): eight, whose count is a separate ask a route may not allow. Two read
-    /// no maximum: their asks were heard working as they are, and an idle session may read none.
+    /// no maximum: their asks were heard working as they are, and an idle session may read none. On
+    /// Queens behind the owner's 5.1 bar (2026-12-20, 22:43) the maximum read 32 with multichannel on
+    /// while every ask above six threw (-50), so a maximum of eight or more proves nothing: the ask's
+    /// own refusal is what refuses there (`notEnoughChannels` with the six the output stayed at).
     let readsMaximumFirst: Bool
     /// Whether the hold asks the channels on their own, reads them back and clears the preference before
     /// the rate (upstream's eight, which the one receiver that decoded it, a Samsung HW-Q990F, took only

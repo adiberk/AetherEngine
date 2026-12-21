@@ -18,8 +18,10 @@ public enum AudioPassthroughRefusal: Sendable, Equatable {
     /// The output gave another rate or another channel count than the carrier needs.
     case outputRefused(sampleRate: Int, channels: Int)
     /// The route offers fewer channels than the carrier needs (eight: TrueHD's, or DTS-HD's where the
-    /// host asked it): nothing was asked past what it offers, and the track decodes rather than move to
-    /// two channels the host didn't ask for.
+    /// host asked it), and the track decodes rather than move to two channels the host didn't ask for.
+    /// `available` is the route's maximum where that reads fewer (nothing was asked past it), else the
+    /// channels the output stayed at after the session refused the ask (tvOS's maximum may read 32
+    /// where every ask above six is refused).
     case notEnoughChannels(available: Int)
     /// The system's audio service was reset while the eight-channel carrier was held or just after it
     /// was asked: that carrier is not asked again until the app starts again.

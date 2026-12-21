@@ -168,10 +168,21 @@ final class CarrierHoldTests: XCTestCase {
         let session = FakeCarrierSession()
         session.throwsAbove = 6
         let carrier = CarrierHold(session: session)
-        XCTAssertEqual(carrier.hold(.eightChannel), .refused(.notEnoughChannels(available: 8)))
+        XCTAssertEqual(carrier.hold(.eightChannel), .refused(.notEnoughChannels(available: 6)), "what the output stayed at")
         XCTAssertEqual(session.log.steps, ["mode \(Self.defaultMode)", "active multichannel true", "channels 8", "channels 0"])
         carrier.giveBack()
         XCTAssertFalse(carrier.isHeld)
+    }
+
+    /// A route whose maximum reads 32 and whose ask of eight throws, the output staying at six (the
+    /// owner's 5.1 bar on Queens, 2026-12-20, 22:43): refused with the six the output stayed at, never
+    /// the maximum, which said nothing there.
+    func testAThrowingAskOfEightIsRefusedWithWhatTheOutputStayedAt() {
+        let session = FakeCarrierSession()
+        session.maximumOutputNumberOfChannels = 32
+        session.throwsAbove = 6
+        let carrier = CarrierHold(session: session)
+        XCTAssertEqual(carrier.hold(.eightChannel), .refused(.notEnoughChannels(available: 6)))
     }
 
     /// The system's audio service reset under eight channels, or within ten seconds of asking them, bars

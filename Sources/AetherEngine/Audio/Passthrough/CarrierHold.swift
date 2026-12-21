@@ -395,14 +395,17 @@ final class CarrierHold: @unchecked Sendable {
     }
 
     /// Caller holds `lock`. The shape's channels asked, read back and the preference cleared, never past
-    /// what the route offers; a refusal when the session throws on the ask.
+    /// what the route offers; a refusal when the session throws on the ask, carrying the channels the
+    /// output reads after it and the clear.
     private func askAndClear(_ carrier: Carrier, _ session: any CarrierSession) -> AudioPassthroughRefusal? {
         do {
             try session.preferChannels(carrier.channels)
         } catch {
             EngineLog.emit("[Passthrough] \(carrier.channels) channels refused by the session: \(error)", category: .engine)
             clearChannelPreference(session)
-            return .notEnoughChannels(available: session.maximumOutputNumberOfChannels)
+            // What the output stayed at, never the maximum: on tvOS the maximum read 32 where every ask
+            // above six threw (a 5.1 bar, 2026-12-20, 22:43).
+            return .notEnoughChannels(available: session.outputNumberOfChannels)
         }
         let granted = session.outputNumberOfChannels
         clearChannelPreference(session)
