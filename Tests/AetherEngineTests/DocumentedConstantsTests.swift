@@ -206,6 +206,15 @@ final class DocumentedConstantsTests: XCTestCase {
             .deletingLastPathComponent()
     }
 
+    func testTheOutputsReturnTimesMatchDocumentation() throws {
+        XCTAssertEqual(OutputReturnWatch.heldForMs, 2_000)
+        XCTAssertEqual(OutputReturnWatch.longestMs, 10_000)
+        XCTAssertEqual(PassedThroughFilm.outputGoneLongest, .seconds(10))
+        let docs = try documentation()
+        assertDocumented("both have stayed back for two seconds, whatever the title's range, up to ten seconds", docs)
+        assertDocumented("paused or playing as it was left, up to ten seconds", docs)
+    }
+
     private func documentation() throws -> String {
         let root = Self.repoRoot
         guard let readme = try? String(contentsOf: root.appendingPathComponent("README.md"), encoding: .utf8),

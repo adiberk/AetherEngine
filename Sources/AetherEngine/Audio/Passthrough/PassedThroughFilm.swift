@@ -35,12 +35,22 @@ final class PassedThroughFilm {
         case decode(AudioPassthroughRefusal)
         /// Reload the title at its place, passed through: the output is back (the sound leaves by HDMI
         /// again after it went to decoded sound for that, or the app or an interruption gave the output
-        /// back). Its stream opens from rest in that reload, as a start's does.
+        /// back), once the route and the display have stayed back (`OutputReturnWatch`); a return that
+        /// cannot wait them out is said back (`returnFailed`). Its stream opens from rest in that reload,
+        /// as a start's does.
         case passThroughAgain
     }
 
     /// How often, while the film plays, the log says how far the picture is from the sound.
     static let driftEvery = CMTime(value: 10, timescale: 1)
+
+    /// How long a title whose output is gone altogether (no route at all: the HDMI link down, the bar or
+    /// the TV cycling) waits, paused or playing as it was left, before it goes to decoded sound. A short
+    /// loss starts no load: the two heard on 2026-12-21 lasted 3.7 s and 3.1 s, and the decoded load the
+    /// second one started at once was reloaded passed through 3 s later into a display not back. Past it
+    /// (a TV switched off, another input) the title goes to decoded sound, so a play asked plays, and
+    /// the output's return passes it through again by the same road (`outputReturned`).
+    static let outputGoneLongest = Duration.seconds(10)
 
     private enum Phase: Equatable {
         /// Nothing passed through for this title.
@@ -53,20 +63,24 @@ final class PassedThroughFilm {
         case decoding
         /// The last stream is ending before this title's decoded sound.
         case closing
-        /// The output is not ours for a while (the app off the front, an interruption): the stream has
-        /// ended and the title waits for it to come back.
+        /// The output is not ours for a while (the app off the front, an interruption, the route gone):
+        /// the stream has ended and the title waits for it to come back.
         case away
-        /// The output is back: the title's reload at its place is ordered (`Order.passThroughAgain`).
+        /// The output is back: the title's reload at its place is ordered (`Order.passThroughAgain`) and
+        /// waits for the route and the display to stay back.
         case returning
     }
 
     private let sound: any PassedThroughSound
     private let soundLeavesByHDMI: @MainActor () -> Bool
+    private let outputIsGone: @MainActor () -> Bool
+    private let after: @MainActor (Duration, @escaping @MainActor () -> Void) -> Void
     private let picture: @MainActor () -> PictureReading?
     private let order: @MainActor (Order) -> Void
     /// What must come before a stream opens from rest, if anything (the engine's mode written again,
-    /// `AetherEngine.modeToWriteAgain`): nil to open at once.
-    private let beforeFromRest: @MainActor () -> (@MainActor () async -> Void)?
+    /// `AetherEngine.modeToWriteAgain`): nil to open at once. It answers why the stream must not open
+    /// after all (the display never came back for the mode), or nil to open.
+    private let beforeFromRest: @MainActor () -> (@MainActor () async -> AudioPassthroughRefusal?)?
 
     private var phase = Phase.none
     /// Counts the titles, so a late answer for an earlier one is let go.
@@ -83,18 +97,30 @@ final class PassedThroughFilm {
     private var lastDrift: CMTime?
     /// The title went to decoded sound because its sound left HDMI: back on HDMI, it is passed through again.
     private var decodedForTheRoute = false
+    /// A load has begun (`nextTitle`) and not reached the film yet.
+    private var loadBegun = false
+    /// The output came back while the decoded reload was on its way, which would have ended a return
+    /// ordered under it: ordered once that reload has landed.
+    private var returnAfterTheLoad = false
+    /// Counts the returns ordered, so a host's wait for one is let go when another took its place.
+    private(set) var returnNumber = 0
 
-    /// `soundLeavesByHDMI` says whether the sound leaves by HDMI now; `picture` reads the picture now
-    /// (nil without one); `order` is the host carrying out what only it can do; `beforeFromRest` gives
-    /// what a stream opening from rest waits for, if anything.
+    /// `soundLeavesByHDMI` says whether the sound leaves by HDMI now; `outputIsGone` whether the route
+    /// has no output at all; `picture` reads the picture now (nil without one); `order` is the host
+    /// carrying out what only it can do; `beforeFromRest` gives what a stream opening from rest waits
+    /// for, if anything; `after` runs its work once a time has passed (a test's own clock).
     init(sound: any PassedThroughSound,
          soundLeavesByHDMI: @escaping @MainActor () -> Bool,
+         outputIsGone: @escaping @MainActor () -> Bool = { false },
          picture: @escaping @MainActor () -> PictureReading?,
          order: @escaping @MainActor (Order) -> Void,
-         beforeFromRest: @escaping @MainActor () -> (@MainActor () async -> Void)? = { nil }) {
+         beforeFromRest: @escaping @MainActor () -> (@MainActor () async -> AudioPassthroughRefusal?)? = { nil },
+         after: @escaping @MainActor (Duration, @escaping @MainActor () -> Void) -> Void = PassedThroughFilm.afterSleeping) {
         self.beforeFromRest = beforeFromRest
         self.sound = sound
         self.soundLeavesByHDMI = soundLeavesByHDMI
+        self.outputIsGone = outputIsGone
+        self.after = after
         self.picture = picture
         self.order = order
     }
@@ -118,8 +144,10 @@ final class PassedThroughFilm {
     /// A title whose track is passed through (`asked` the formats the host confirmed) is loading: the
     /// stream is asked for it beside the load (from rest, behind the receiver's reset), never in front.
     /// This is the one way a stream is asked for: one that opens from rest first waits for what must
-    /// come before it (`beforeFromRest`), and a play waits with it.
-    func load(_ track: PassedThroughTrack, asked: AudioPassthrough) {
+    /// come before it (`beforeFromRest`), and a play waits with it. `freshStartRefused` is why the fresh
+    /// start the host ran ahead of this load did not set the display up again: no stream opens, and the
+    /// title goes to decoded sound.
+    func load(_ track: PassedThroughTrack, asked: AudioPassthrough, freshStartRefused: AudioPassthroughRefusal? = nil) {
         title += 1
         let this = title
         phase = .opening
@@ -127,11 +155,27 @@ final class PassedThroughFilm {
         running = false
         seeking = false
         decodedForTheRoute = false
+        loadBegun = false
+        returnAfterTheLoad = false
+        if let freshStartRefused { return refusedFromRest(freshStartRefused) }
         guard opensFromRest(track, asked: asked), let first = beforeFromRest() else { return open(track, asked: asked, title: this) }
         Task { [weak self] in
-            await first()
+            let refused = await first()
             guard let self, self.title == this, self.phase == .opening else { return }
+            if let refused { return self.refusedFromRest(refused) }
             self.open(track, asked: asked, title: this)
+        }
+    }
+
+    private func refusedFromRest(_ why: AudioPassthroughRefusal) {
+        EngineLog.emit("[Passthrough] the fresh start did not set the display up again (\(why)): no stream opens", category: .engine)
+        decode(why)
+    }
+
+    static func afterSleeping(_ wait: Duration, _ work: @escaping @MainActor () -> Void) {
+        Task { @MainActor in
+            try? await Task.sleep(for: wait)
+            work()
         }
     }
 
@@ -150,12 +194,17 @@ final class PassedThroughFilm {
         title += 1
         let this = title
         running = false
+        loadBegun = false
         phase = .closing
         let closed = sound.close()
         Task { @MainActor in
             await closed.value
             guard self.title == this, self.phase == .closing else { return }
             self.phase = .none
+            if self.returnAfterTheLoad {
+                self.returnAfterTheLoad = false
+                return self.outputReturned(road: "the decoded reload's landing")
+            }
             self.playWanted()
         }
     }
@@ -244,42 +293,84 @@ final class PassedThroughFilm {
         pictureMoved(reading, road: "the lip sync")
     }
 
-    /// The route changed. Passed through, the carrier is asked again (refused, the title decodes). A title
-    /// that went to decoded sound because its sound left HDMI goes back to passthrough once it leaves by
-    /// HDMI again.
+    /// The route changed. Passed through, the carrier is asked again (refused with the route gone
+    /// altogether, the title waits away; refused otherwise, it decodes). Otherwise it may be the output's
+    /// return (`outputReturned`).
     func outputChanged() {
         if phase == .open || phase == .opening { return sound.outputChanged() }
-        guard decodedForTheRoute, soundLeavesByHDMI() else { return }
-        decodedForTheRoute = false
-        order(.passThroughAgain)
+        outputReturned(road: "the route")
     }
 
     /// The output is not ours for a while: the app left the front, or an interruption took the sound.
     /// The stream ends (on a whole burst, at once where the output has stopped) and the carrier is given
     /// back, so whatever the receiver hears meanwhile never meets a stream of ours; the title stays
-    /// passed through and is reloaded at its place when the output comes back (`outputBack`).
+    /// passed through and is reloaded at its place when the output comes back (`outputReturned`).
     func outputLeft() {
         guard phase == .open || phase == .opening else { return }
+        goAway()
+    }
+
+    /// The output may be back, as `road` saw it (the route, the interruption's end, the app active): the
+    /// one road back, whichever caller sees it first. A title away, or decoded because its sound left
+    /// HDMI, goes back to the receiver's stream by a reload at its place, the load a start takes (so a
+    /// stream from rest gets its fresh start first, on a host of its own), ordered once; the host waits
+    /// for the route and the display to stay back before it reloads, and a play waits through it. The
+    /// route still gone, the title goes on waiting; another output than HDMI, it goes to decoded sound.
+    func outputReturned(road: String) {
+        guard phase == .away || (decodedForTheRoute && phase != .returning) else { return }
+        guard soundLeavesByHDMI() else {
+            if phase == .away, !outputIsGone() { decode(.notHDMI) }
+            return
+        }
+        if phase == .decoding || loadBegun {
+            if !returnAfterTheLoad {
+                EngineLog.emit("[Passthrough] the output is back, seen by \(road): the title is passed through again once its "
+                               + "decoded reload has landed", category: .engine)
+            }
+            returnAfterTheLoad = true
+            return
+        }
+        EngineLog.emit("[Passthrough] the output is back, seen by \(road): the title is to be passed through again once the "
+                       + "route and the display have stayed back", category: .engine)
+        decodedForTheRoute = false
+        phase = .returning
+        running = false
+        returnNumber += 1
+        order(.passThroughAgain)
+    }
+
+    /// Whether the title's reload for the output's return is ordered and not yet landed: a host that
+    /// waited for the route and the display reloads only while it still is.
+    var isReturning: Bool { phase == .returning }
+
+    /// The host could not wait out the output's return (`why`: the route or the display still away at
+    /// `OutputReturnWatch.longestMs`): the title goes to decoded sound and says why.
+    func returnFailed(_ why: AudioPassthroughRefusal) {
+        guard phase == .returning else { return }
+        decode(why)
+    }
+
+    /// The stream ends and the title waits for the output's return; with the route gone altogether, it
+    /// waits `outputGoneLongest` before it goes to decoded sound.
+    private func goAway() {
         title += 1
+        let this = title
         phase = .away
         running = false
         sound.close()
-    }
-
-    /// The output is ours again (back in front, the interruption over): the title goes back to the
-    /// receiver's stream by a reload at its place, the load a start takes (so a stream from rest gets
-    /// its fresh start first, on a host of its own), once, and a play waits for it; off HDMI, it goes
-    /// to decoded sound.
-    func outputBack() {
-        guard phase == .away else { return }
-        guard soundLeavesByHDMI() else { return decode(.notHDMI) }
-        phase = .returning
-        order(.passThroughAgain)
+        guard outputIsGone() else { return }
+        EngineLog.emit("[Passthrough] the output is gone: the title waits for it, up to \(Self.outputGoneLongest)",
+                       category: .engine)
+        after(Self.outputGoneLongest) { [weak self] in
+            guard let self, self.title == this, self.phase == .away, !self.soundLeavesByHDMI() else { return }
+            self.decode(.notHDMI)
+        }
     }
 
     /// The next title in the same player: the stream holds in silence through its load and goes on.
     func nextTitle() {
         title += 1
+        loadBegun = true
         held()
         seeking = false
         phase = .none
@@ -298,6 +389,8 @@ final class PassedThroughFilm {
         seeking = false
         phase = .none
         decodedForTheRoute = false
+        loadBegun = false
+        returnAfterTheLoad = false
         return sound.close()
     }
 
@@ -325,7 +418,7 @@ final class PassedThroughFilm {
             phase = .open
             if openingOver { playWanted() }
         case .decodes(let why):
-            decode(why)
+            refused(why)
         case .notAFormat:
             decode(.couldNotStart(format))
         }
@@ -338,8 +431,15 @@ final class PassedThroughFilm {
             openingOver = true
             if phase == .open { playWanted() }
         case .decodes(let why):
-            decode(why)
+            refused(why)
         }
+    }
+
+    /// The sound refused the title (`why`): with the route gone altogether the title waits away for it
+    /// (a short loss starts no load); otherwise it goes to decoded sound.
+    private func refused(_ why: AudioPassthroughRefusal) {
+        guard why == .notHDMI, phase == .open || phase == .opening, outputIsGone() else { return decode(why) }
+        goAway()
     }
 
     private func playWanted() {

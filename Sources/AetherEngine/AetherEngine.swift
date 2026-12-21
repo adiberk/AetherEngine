@@ -8961,7 +8961,7 @@ public final class AetherEngine: ObservableObject {
                 // reached the output format in that gap, so only a real return forgets the refusal.
                 let returnedFromBackground = self.isBackgrounded
                 // A passed-through title away goes back to the receiver's stream by a reload at its place.
-                self.passedThroughFilm?.outputBack()
+                self.passedThroughFilm?.outputReturned(road: "the app active")
                 self.isBackgrounded = false
                 if returnedFromBackground { Self.clearPanelRefusalOnForegroundReturn() }
                 self.backgroundActionOwed = false
@@ -9055,7 +9055,7 @@ public final class AetherEngine: ObservableObject {
                     #endif
                     let deferredPlay = self.noteAudioInterruptionEnded()
                     // A passed-through title away goes back to the receiver's stream by a reload at its place; a play waits for it.
-                    self.passedThroughFilm?.outputBack()
+                    self.passedThroughFilm?.outputReturned(road: "the interruption's end")
                     let firing = Self.interruptionEndShouldPlay(
                         armed: self.resumeAfterInterruption, shouldResume: shouldResume,
                         deferredPlay: deferredPlay, backgroundSafe: backgroundSafe)

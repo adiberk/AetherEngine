@@ -31,7 +31,7 @@ struct PassthroughOffTests {
 
         let engine = try AetherEngine()
         let host = NativeAVPlayerHost()
-        engine.passThroughFilm(session: session, host: host)
+        engine.passThroughFilm(session: session, host: host, freshStartRefused: nil)
         host.load(url: try #require(session.masterPlaylistURL), startPosition: nil, contract: .init())
         host.play()
         try await waitFor { host.isReady }

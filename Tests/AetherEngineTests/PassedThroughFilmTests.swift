@@ -90,15 +90,27 @@ struct PassedThroughFilmTests {
         let sound = FakeSound()
         var reading: PictureReading?
         var onHDMI = true
+        /// The route has no output at all (the HDMI link down).
+        var outputGone = false
         var orders: [PassedThroughFilm.Order] = []
         /// What an open from rest waits for, as the engine's fresh start; nil to open at once.
-        var beforeFromRest: (@MainActor () async -> Void)?
+        var beforeFromRest: (@MainActor () async -> AudioPassthroughRefusal?)?
+        /// The film's timers, as asked, fired by the test.
+        var timers: [(wait: Duration, fire: @MainActor () -> Void)] = []
         lazy var film = PassedThroughFilm(
             sound: sound,
             soundLeavesByHDMI: { [unowned self] in onHDMI },
+            outputIsGone: { [unowned self] in outputGone },
             picture: { [unowned self] in reading },
             order: { [unowned self] in orders.append($0) },
-            beforeFromRest: { [unowned self] in beforeFromRest })
+            beforeFromRest: { [unowned self] in beforeFromRest },
+            after: { [unowned self] wait, fire in timers.append((wait, fire)) })
+
+        /// The route gone altogether, or back on HDMI.
+        func route(gone: Bool) {
+            onHDMI = !gone
+            outputGone = gone
+        }
 
     }
 
@@ -343,7 +355,7 @@ struct PassedThroughFilmTests {
     func anOpenFromRestWaitsForTheFreshStart() async throws {
         let rig = Rig()
         var release: CheckedContinuation<Void, Never>?
-        rig.beforeFromRest = { await withCheckedContinuation { release = $0 } }
+        rig.beforeFromRest = { await withCheckedContinuation { release = $0 }; return nil }
         rig.film.load(Self.track(), asked: Self.asked)
         try await waitFor { release != nil }
         #expect(rig.sound.words.isEmpty, "the stream was asked before the fresh start")
@@ -363,7 +375,7 @@ struct PassedThroughFilmTests {
     func closedDuringTheFreshStartOpensNothing() async throws {
         let rig = Rig()
         var release: CheckedContinuation<Void, Never>?
-        rig.beforeFromRest = { await withCheckedContinuation { release = $0 } }
+        rig.beforeFromRest = { await withCheckedContinuation { release = $0 }; return nil }
         rig.film.load(Self.track(), asked: Self.asked)
         try await waitFor { release != nil }
         rig.film.close()
@@ -411,8 +423,8 @@ struct PassedThroughFilmTests {
         #expect(!rig.film.playAsked())
         #expect(rig.sound.words == ["open", "run 10.0@100.0", "close"])
 
-        rig.film.outputBack()
-        rig.film.outputBack()
+        rig.film.outputReturned(road: "the interruption's end")
+        rig.film.outputReturned(road: "the app active")
         #expect(rig.orders == [.passThroughAgain])
         #expect(!rig.film.playAsked(), "a play before the reload lands waits")
         try await Task.yield()
@@ -424,7 +436,7 @@ struct PassedThroughFilmTests {
         let rig = try await Self.playing()
         rig.film.outputLeft()
         rig.onHDMI = false
-        rig.film.outputBack()
+        rig.film.outputReturned(road: "the interruption's end")
         #expect(rig.orders == [.decode(.notHDMI)])
     }
 
@@ -444,6 +456,109 @@ struct PassedThroughFilmTests {
         rig.film.outputChanged()
         #expect(rig.orders == [.decode(.notHDMI), .passThroughAgain])
         #expect(rig.sound.words.filter { $0 == "outputChanged" }.count == 1)
+    }
+
+    @Test("The route gone altogether sends the title away, not to decoded sound, whichever of the line and the interruption says it first; whichever road sees it back first orders the reload once, and a play waits")
+    func theOutputsReturnTakesOneRoad() async throws {
+        for interruptionFirst in [false, true] {
+            let rig = try await Self.playing()
+            rig.film.pictureMoved(Self.at(10, host: 100), road: "the test")
+            rig.route(gone: true)
+            rig.film.outputChanged()
+            if interruptionFirst { rig.film.outputLeft() }
+            rig.sound.tell(.decodes(.notHDMI))
+            if !interruptionFirst { try await waitFor { rig.sound.words.last == "close" } }
+            rig.film.outputLeft()
+            for _ in 0..<5 { await Task.yield() }
+            #expect(rig.orders.isEmpty, "a short loss started a load: \(rig.orders)")
+            #expect(rig.sound.words.last == "close")
+
+            rig.film.outputReturned(road: "the interruption's end")
+            #expect(rig.orders.isEmpty, "the route still gone, nothing is ordered")
+            rig.route(gone: false)
+            rig.film.outputChanged()
+            rig.film.outputReturned(road: "the interruption's end")
+            rig.film.outputReturned(road: "the app active")
+            #expect(rig.orders == [.passThroughAgain])
+            #expect(rig.film.isReturning)
+            #expect(!rig.film.playAsked(), "a play before the reload lands waits")
+        }
+    }
+
+    @Test("Gone past outputGoneLongest, the title goes to decoded sound, and its return passes it through again by the same road; back sooner, the timer does nothing")
+    func aLongLossDecodesAShortOneWaits() async throws {
+        let rig = try await Self.playing()
+        rig.route(gone: true)
+        rig.film.outputChanged()
+        rig.sound.tell(.decodes(.notHDMI))
+        try await waitFor { rig.timers.count == 1 }
+        #expect(rig.timers[0].wait == PassedThroughFilm.outputGoneLongest)
+        #expect(rig.orders.isEmpty)
+        rig.timers[0].fire()
+        #expect(rig.orders == [.decode(.notHDMI)])
+        rig.film.nextTitle()                // the reload at its place, decoded
+        rig.film.loadDecoded()
+        rig.route(gone: false)
+        rig.film.outputReturned(road: "the app active")
+        #expect(rig.orders == [.decode(.notHDMI), .passThroughAgain])
+
+        let short = try await Self.playing()
+        short.route(gone: true)
+        short.film.outputLeft()
+        #expect(short.timers.count == 1)
+        short.route(gone: false)
+        short.film.outputChanged()
+        short.timers[0].fire()
+        #expect(short.orders == [.passThroughAgain])
+    }
+
+    @Test("A return seen while the decoded reload is on its way is ordered once that reload has landed, once, and a play waits for it")
+    func aReturnWaitsForTheDecodedReload() async throws {
+        for seenAfterTheLoadBegins in [false, true] {
+            let rig = try await Self.playing()
+            rig.route(gone: true)
+            rig.film.outputLeft()
+            rig.timers[0].fire()            // gone too long: to decoded sound
+            #expect(rig.orders == [.decode(.notHDMI)])
+            rig.route(gone: false)
+            if seenAfterTheLoadBegins { rig.film.nextTitle() }
+            rig.film.outputReturned(road: "the route")
+            rig.film.outputReturned(road: "the app active")
+            #expect(rig.orders == [.decode(.notHDMI)], "a return ordered under the decoded reload, which would end it")
+            if !seenAfterTheLoadBegins { rig.film.nextTitle() }
+            rig.film.loadDecoded()          // the decoded reload lands
+            try await waitFor { rig.orders.count == 2 }
+            #expect(rig.orders == [.decode(.notHDMI), .passThroughAgain])
+            #expect(rig.film.isReturning)
+            #expect(!rig.film.playAsked())
+        }
+    }
+
+    @Test("A return the host cannot wait out (the display or the route still away) goes to decoded sound and says why, and a play then plays")
+    func aReturnThatCannotSettleDecodes() async throws {
+        let rig = try await Self.playing()
+        rig.film.outputLeft()
+        rig.film.outputReturned(road: "the interruption's end")
+        #expect(rig.orders == [.passThroughAgain])
+        rig.film.returnFailed(.displayNotBack)
+        #expect(rig.orders == [.passThroughAgain, .decode(.displayNotBack)])
+        #expect(!rig.film.isReturning)
+        #expect(rig.film.playAsked())
+    }
+
+    @Test("A fresh start that did not set the display up again opens no stream: the title goes to decoded sound and says why")
+    func aFailedFreshStartOpensNothing() async throws {
+        let rig = Rig()
+        rig.beforeFromRest = { .displayNotBack }
+        rig.film.load(Self.track(), asked: Self.asked)
+        try await waitFor { !rig.orders.isEmpty }
+        #expect(rig.orders == [.decode(.displayNotBack)])
+        #expect(!rig.sound.words.contains("open"), "\(rig.sound.words)")
+
+        let native = Rig()                  // the native load runs its fresh start ahead and says how it went
+        native.film.load(Self.track(), asked: Self.asked, freshStartRefused: .displayNotBack)
+        #expect(native.orders == [.decode(.displayNotBack)])
+        #expect(!native.sound.words.contains("open"), "\(native.sound.words)")
     }
 
     @Test("A late verdict for a title the player has moved past is let go")

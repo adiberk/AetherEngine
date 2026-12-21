@@ -948,66 +948,138 @@ final class DisplayCriteriaController {
     }
 
     /// The fresh start of a load that will open the receiver's stream from rest on criteria carried over
-    /// (`AetherEngine.startFreshForTheReceiver`), done as a final stop and a first load do it: the criteria
-    /// go back to the panel's default (`RESET`), its switch there is waited for, and the same criteria are
-    /// written again (`SET`) and their switch waited for, so the HDMI link is set up for this load.
-    func writeAgainFromDefault(isCurrent: () -> Bool) async {
+    /// (`AetherEngine.startFreshForTheReceiver`), done as a final stop and a first load do it: once the
+    /// route and the display have stayed back (`waitForTheReturn`), the criteria go back to the panel's
+    /// default (`RESET`), its switch there is waited for, and the same criteria are written again (`SET`)
+    /// and their switch waited for, so the HDMI link is set up for this load. Answers why no stream may
+    /// open, or nil: the route or the display never back (`.notHDMI`, `.displayNotBack`), or the display
+    /// gone again while the panel was to switch to its default (`afterTheDefaultMode`), which writes
+    /// nothing more (the decoded reload that follows writes its own criteria).
+    func writeAgainFromDefault(outputBack: () -> Bool, isCurrent: () -> Bool) async -> AudioPassthroughRefusal? {
         #if os(tvOS)
-        guard holdsCarriedCriteria, lastWrite != nil else { return }
-        await waitForTheDisplay(isCurrent: isCurrent)
-        guard isCurrent(), holdsCarriedCriteria, let again = lastWrite, let window = resolveWindow() else { return }
+        guard holdsCarriedCriteria, lastWrite != nil else { return nil }
+        switch await waitForTheReturn(outputBack: outputBack, isCurrent: isCurrent) {
+        case .back: break
+        case .outputAway: return .notHDMI
+        case .displayAway: return .displayNotBack
+        case .waiting: return nil
+        }
+        guard isCurrent(), holdsCarriedCriteria, let again = lastWrite, let window = resolveWindow() else { return nil }
         let manager = window.avDisplayManager
         observation.arm()
         let before = observation.snapshot()
         reset()
         let entry = DispatchTime.now()
         var started = false
+        var stayedBack = true
         while !Self.isBudgetSpent(elapsedMs: Self.elapsedMs(since: entry), budgetMs: Self.defaultModeStartMs) {
             if observation.hasNewStart(since: before) || manager.isDisplayModeSwitchInProgress {
                 started = true
                 break
             }
-            guard await Self.gateTick(milliseconds: 10, isCurrent: isCurrent) else { return }
+            stayedBack = stayedBack && outputBack() && displayIsBack()
+            guard await Self.gateTick(milliseconds: 10, isCurrent: isCurrent) else { return nil }
         }
         if started {
             while !observation.hasNewEnd(since: before), manager.isDisplayModeSwitchInProgress,
                   !Self.isBudgetSpent(elapsedMs: Self.elapsedMs(since: entry), budgetMs: Self.defaultModeEndMs) {
-                guard await Self.gateTick(milliseconds: 50, isCurrent: isCurrent) else { return }
+                guard await Self.gateTick(milliseconds: 50, isCurrent: isCurrent) else { return nil }
             }
         }
-        EngineLog.emit("[DisplayCriteria] at the default mode again: "
-                       + (started ? "its switch took \(Self.elapsedMs(since: entry)) ms" : "no switch seen in \(Self.defaultModeStartMs) ms"),
-                       category: .engine)
-        guard isCurrent() else { return }
+        let outcome = Self.afterTheDefaultMode(started: started, stayedBack: stayedBack)
+        switch outcome {
+        case .switched:
+            EngineLog.emit("[DisplayCriteria] at the default mode again: its switch took \(Self.elapsedMs(since: entry)) ms",
+                           category: .engine)
+        case .alreadyThere:
+            EngineLog.emit("[DisplayCriteria] at the default mode again: no switch seen in \(Self.defaultModeStartMs) ms with the "
+                           + "route and the display back throughout, so the panel was at it already", category: .engine)
+        case .displayLeft:
+            returnHeldAt = nil
+            EngineLog.emit("[DisplayCriteria] no switch to the default mode in \(Self.defaultModeStartMs) ms, and the route or the "
+                           + "display went away meanwhile: not a fresh start, the mode is not written again", category: .engine)
+            return .displayNotBack
+        }
+        guard isCurrent() else { return nil }
         if case .willSwitch = apply(format: again.format, frameRate: again.frameRate, codecTag: again.codecTag,
                                     omitColorExtensions: again.omitColorExtensions) {
             await waitForSwitch(consumesRecord: false, isCurrent: isCurrent)
         }
         #endif
+        return nil
     }
 
-    /// While the display is away (the HDMI link gone and back: `AVPlayer.eligibleForHDRPlayback` reads
-    /// false for a while, and a mode written then is refused), waits until it is back before HDR criteria
-    /// are written, up to `displayAwayMs`; past that it says so and the write goes ahead. Nothing to wait
-    /// for with SDR criteria or none.
-    func waitForTheDisplay(isCurrent: () -> Bool) async {
-        #if os(tvOS)
-        guard let again = lastWrite, again.format != .sdr, !AVPlayer.eligibleForHDRPlayback else { return }
-        let entry = DispatchTime.now()
-        while !AVPlayer.eligibleForHDRPlayback {
-            guard !Self.isBudgetSpent(elapsedMs: Self.elapsedMs(since: entry), budgetMs: Self.displayAwayMs) else {
-                EngineLog.emit("[DisplayCriteria] the display is still away after \(Self.displayAwayMs) ms: the mode is written anyway",
-                               category: .engine)
-                return
-            }
-            guard await Self.gateTick(milliseconds: 100, isCurrent: isCurrent) else { return }
+    /// What a fresh start's wait for the panel's switch to its default mode found.
+    enum DefaultModeOutcome: Equatable, Sendable {
+        /// The switch was seen.
+        case switched
+        /// No switch, the route and the display back throughout: the panel was at its default already
+        /// (a title at the panel's own mode), so the write goes on.
+        case alreadyThere
+        /// No switch, and the route or the display away at some reading: the panel never heard the
+        /// default, so this is not a fresh start (the static of 2026-12-21, 11:20: RESET written while
+        /// the panel read Match Content off, no switch, SET, a static stream).
+        case displayLeft
+    }
+
+    nonisolated static func afterTheDefaultMode(started: Bool, stayedBack: Bool) -> DefaultModeOutcome {
+        started ? .switched : stayedBack ? .alreadyThere : .displayLeft
+    }
+
+    /// After the output has left, waits until the route (`outputBack`) and the display
+    /// (`displayIsBack`) have both stayed back for `OutputReturnWatch.heldForMs`, whatever the title's
+    /// range, up to `OutputReturnWatch.longestMs`; `.waiting` when `isCurrent` turns false first. A
+    /// return held moments ago (the return's own wait, then its reload's fresh start) is not held again
+    /// while both still read back.
+    func waitForTheReturn(outputBack: () -> Bool, isCurrent: () -> Bool) async -> OutputReturnWatch.Verdict {
+        if let held = returnHeldAt, Self.elapsedMs(since: held) < OutputReturnWatch.heldForMs, outputBack(), displayIsBack() {
+            return .back(afterMs: 0)
         }
-        EngineLog.emit("[DisplayCriteria] the display is back after \(Self.elapsedMs(since: entry)) ms", category: .engine)
+        var watch = OutputReturnWatch()
+        let entry = DispatchTime.now()
+        while true {
+            let verdict = watch.read(atMs: Self.elapsedMs(since: entry), outputBack: outputBack(), displayBack: displayIsBack())
+            switch verdict {
+            case .waiting:
+                guard await Self.gateTick(milliseconds: 100, isCurrent: isCurrent) else { return .waiting }
+            case .back(let ms):
+                returnHeldAt = DispatchTime.now()
+                EngineLog.emit("[DisplayCriteria] the route and the display are back, held \(OutputReturnWatch.heldForMs) ms "
+                               + "(\(ms) ms in all)", category: .engine)
+                return verdict
+            case .outputAway, .displayAway:
+                returnHeldAt = nil
+                EngineLog.emit("[DisplayCriteria] after \(OutputReturnWatch.longestMs) ms "
+                               + (verdict == .outputAway ? "the sound still leaves by no HDMI" : "the display is still away"),
+                               category: .engine)
+                return verdict
+            }
+        }
+    }
+
+    /// When the last wait for the output's return found it held, for the next one moments after.
+    private var returnHeldAt: DispatchTime?
+
+    /// Whether the display reads back, by what this controller's writes say it should read: a panel it
+    /// wrote criteria to had Match Content on, so it reads on again (it reads off while the HDMI link is
+    /// away, as on 2026-12-21 at 11:20:15 and 11:20:18, with the owner's Match Content on), and HDR
+    /// criteria need the display eligible for HDR again too. With no criteria written, nothing tells,
+    /// and the route alone is waited for.
+    nonisolated static func displayIsBack(wroteCriteria: Bool, lastWasHDR: Bool, matching: Bool, hdrEligible: Bool) -> Bool {
+        guard wroteCriteria else { return true }
+        return matching && (!lastWasHDR || hdrEligible)
+    }
+
+    private func displayIsBack() -> Bool {
+        #if os(tvOS)
+        guard let write = lastWrite, let window = resolveWindow() else { return true }
+        return Self.displayIsBack(wroteCriteria: true, lastWasHDR: write.format != .sdr,
+                                  matching: window.avDisplayManager.isDisplayCriteriaMatchingEnabled,
+                                  hdrEligible: AVPlayer.eligibleForHDRPlayback)
+        #else
+        return true
         #endif
     }
-
-    /// How long a mode written again waits for a display that is away.
-    static let displayAwayMs = 10_000
 
     /// How long a fresh start waits for the panel's switch to its default mode to begin, and to be over.
     static let defaultModeStartMs = 1_500

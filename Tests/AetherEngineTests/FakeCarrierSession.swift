@@ -22,8 +22,7 @@ final class FakeCarrierSession: CarrierSession {
     var wrapsInMAT = false
     var asks = 0
     var leavesByHDMI = true
-    /// The writes `putBack` is refused: "multichannel", "rate", "channels".
-    var refusesPuttingBack: Set<String> = []
+    var hasNoOutput = false
     /// The channel count past which the session throws, as a route refusing an ask does (-50).
     var throwsAbove: Int?
     /// The mode the engine sets as it starts a film (`.moviePlayback`), until something asks another.
@@ -64,15 +63,16 @@ final class FakeCarrierSession: CarrierSession {
         if count > 0, !wrapsInMAT { outputNumberOfChannels = min(count, maximumOutputNumberOfChannels) }
     }
 
-    func putBack(multichannel: Bool, sampleRate: Double, channels: Int) -> [String] {
+    func putBack(multichannel: Bool, sampleRate: Double, channels: Int) -> [PutBackRefusal] {
         log.add("put back \(multichannel) \(Int(sampleRate)) \(channels)")
-        var refused: [String] = []
-        if refusesPuttingBack.contains("multichannel") { refused.append("multichannel") } else { supportsMultichannelContent = multichannel }
-        if refusesPuttingBack.contains("rate") { refused.append("rate") } else if sampleRate > 0 {
+        supportsMultichannelContent = multichannel
+        if sampleRate > 0 {
             preferredSampleRate = sampleRate
             self.sampleRate = sampleRate
         }
-        if refusesPuttingBack.contains("channels") { refused.append("channels") } else { preferredOutputNumberOfChannels = channels }
-        return refused
+        // As the device's: a count past what the route takes is refused (-50).
+        if let throwsAbove, channels > throwsAbove { return [PutBackRefusal(write: .channels, error: "-50")] }
+        preferredOutputNumberOfChannels = channels
+        return []
     }
 }

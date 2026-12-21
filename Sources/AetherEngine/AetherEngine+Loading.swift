@@ -1443,7 +1443,7 @@ extension AetherEngine {
         }
 
         // A passed-through title opening the receiver's stream from rest starts as a first load does.
-        try await startFreshForTheReceiver(session, generation: generation)
+        let freshStartRefused = try await startFreshForTheReceiver(session, generation: generation)
         // Reuse the existing host across native->native reloads (issue #15): a fresh AVPlayer breaks AVKit's MediaRemote re-registration ("Code=14 client callback"), blanking the Control Center widget. stopInternal kept the host alive (keepNativeHost).
         let host: NativeAVPlayerHost
         if let existing = nativeHost {
@@ -1458,7 +1458,7 @@ extension AetherEngine {
         }
         replayVideoNowPlayingInfo(to: host)
         self.nativeHost = host
-        passThroughFilm(session: session, host: host)
+        passThroughFilm(session: session, host: host, freshStartRefused: freshStartRefused)
         startDualLayerOutputRoute(player: host.avPlayer)
         // AE#446 round 5: an item's axis is stated by the playlist it loads, so the statement has to be
         // keyed to the item that loaded it. Installed on the one funnel every attach passes through, so

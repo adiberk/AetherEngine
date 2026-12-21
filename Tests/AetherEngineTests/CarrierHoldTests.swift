@@ -48,6 +48,22 @@ final class CarrierHoldTests: XCTestCase {
         XCTAssertEqual(session.preferredOutputNumberOfChannels, 0, "our two channels left as the session's preference")
     }
 
+    /// The host's own channel count, refused as it is put back (eight on a route of six, or on the empty
+    /// route of an HDMI link gone: -50 at every give-back on 2026-12-21), is cleared to no preference
+    /// rather than leave the carrier's two as the session's.
+    func testAChannelCountTheRouteRefusesIsClearedToNoPreference() {
+        let session = FakeCarrierSession()
+        session.preferredOutputNumberOfChannels = 8
+        let carrier = CarrierHold(session: session)
+        XCTAssertEqual(carrier.hold(.twoChannel), .held)
+        XCTAssertEqual(session.preferredOutputNumberOfChannels, 2)
+        session.throwsAbove = 2             // the route gone: two at most
+        carrier.giveBack()
+        XCTAssertFalse(carrier.isHeld)
+        XCTAssertEqual(session.preferredOutputNumberOfChannels, 0, "the carrier's two left as the session's preference")
+        XCTAssertEqual(session.log.steps.suffix(2), ["put back true 48000 8", "channels 0"])
+    }
+
     /// Refused, nothing is put back by the hold itself: whatever plays on the carrier is stopped by its
     /// caller first; giving it back then leaves nothing changed.
     func testARefusedCarrierIsGivenBackByItsCallerAndLeavesNothingChanged() {

@@ -31,6 +31,10 @@ public enum AudioPassthroughRefusal: Sendable, Equatable {
     /// The sound doesn't leave by HDMI (AirPlay, AirPods, the TV's speakers by another way, or no
     /// output at all): bursts go nowhere else.
     case notHDMI
+    /// The output came back and the display did not (the HDMI link's return not finished within
+    /// `OutputReturnWatch.longestMs`, or it left again while the panel was set back to its default
+    /// mode): the title decodes rather than open the receiver's stream on a link not set up again.
+    case displayNotBack
     /// The receiver's stream failed while the title played, and why (the output's own words).
     case streamFailed(String)
     /// The title was asked to play at a speed other than 1: bursts can't be stretched.

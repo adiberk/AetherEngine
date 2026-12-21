@@ -14,6 +14,8 @@ protocol CarrierSession: AnyObject {
     var ioBufferDuration: TimeInterval { get }
     /// Whether the sound leaves by HDMI and not over AirPlay: the only place bursts may go.
     var leavesByHDMI: Bool { get }
+    /// Whether the route has no output at all (the HDMI link down: `ports=[]` in the log).
+    var hasNoOutput: Bool { get }
     /// Multichannel content as asked, the rate, the session active, the channels: in that order.
     func ask(multichannel: Bool, sampleRate: Double, channels: Int?, activate: Bool) throws
     /// Multichannel content as asked, then the session active: no rate (the receiver's reset).
@@ -22,12 +24,19 @@ protocol CarrierSession: AnyObject {
     func preferChannels(_ count: Int) throws
     /// What the session had, put back write by write, each tried whatever the one before did:
     /// multichannel content, the rate (a rate of 0, no preference, is left as it stands: nothing clears
-    /// one), the channels (0 is no preference). Each write the session refused, named with its error.
-    func putBack(multichannel: Bool, sampleRate: Double, channels: Int) -> [String]
+    /// one), the channels (0 is no preference). Each write the session refused, with its error.
+    func putBack(multichannel: Bool, sampleRate: Double, channels: Int) -> [PutBackRefusal]
     /// The session's mode, by name (`AVAudioSession.Mode`'s raw value).
     var modeName: String { get }
     /// The session in the mode named `name`.
     func setMode(named name: String) throws
+}
+
+/// A write `CarrierSession.putBack` was refused, and the session's error.
+struct PutBackRefusal: Equatable, Sendable {
+    enum Write: Equatable, Sendable { case multichannel, rate, channels }
+    let write: Write
+    let error: String
 }
 
 #if os(iOS) || os(tvOS)
@@ -36,6 +45,8 @@ extension AVAudioSession: CarrierSession {
         let ports = currentRoute.outputs.map(\.portType)
         return ports.contains(.HDMI) && !ports.contains(.airPlay)
     }
+
+    var hasNoOutput: Bool { currentRoute.outputs.isEmpty }
 
     func ask(multichannel: Bool, sampleRate: Double, channels: Int?, activate: Bool) throws {
         try setSupportsMultichannelContent(multichannel)
@@ -53,15 +64,13 @@ extension AVAudioSession: CarrierSession {
         try setPreferredOutputNumberOfChannels(count)
     }
 
-    func putBack(multichannel: Bool, sampleRate: Double, channels: Int) -> [String] {
-        var refused: [String] = []
-        do { try setSupportsMultichannelContent(multichannel) } catch { refused.append("multichannel \(multichannel): \(error)") }
+    func putBack(multichannel: Bool, sampleRate: Double, channels: Int) -> [PutBackRefusal] {
+        var refused: [PutBackRefusal] = []
+        do { try setSupportsMultichannelContent(multichannel) } catch { refused.append(.init(write: .multichannel, error: "\(error)")) }
         if sampleRate > 0 {
-            do { try setPreferredSampleRate(sampleRate) } catch { refused.append("rate \(Int(sampleRate)): \(error)") }
+            do { try setPreferredSampleRate(sampleRate) } catch { refused.append(.init(write: .rate, error: "\(error)")) }
         }
-        do { try setPreferredOutputNumberOfChannels(channels) } catch {
-            refused.append("channels \(channels == 0 ? "no preference" : String(channels)): \(error)")
-        }
+        do { try setPreferredOutputNumberOfChannels(channels) } catch { refused.append(.init(write: .channels, error: "\(error)")) }
         return refused
     }
 
@@ -152,6 +161,9 @@ final class CarrierHold: @unchecked Sendable {
     /// Whether the sound leaves by HDMI, the only place bursts may go; false with no session. Read
     /// without the lock: a route read takes its own time.
     var leavesByHDMI: Bool { session?.leavesByHDMI ?? false }
+
+    /// Whether the route has no output at all; false with no session.
+    var outputIsGone: Bool { session?.hasNoOutput ?? false }
 
     /// The refusals of `carrier` that cost nothing, said before a reset or a rate is asked: the sound off
     /// HDMI, no session, the shape barred by an audio service reset, and, for a shape that reads the
@@ -249,7 +261,9 @@ final class CarrierHold: @unchecked Sendable {
     /// Puts back the rate, channels and multichannel setting from before the first write, if something
     /// of ours wrote the session, "no channel preference" included, each write tried whatever another
     /// did, then the mode, if a shape set the default one and it still reads so. Only once nothing plays
-    /// on the carrier (for eight, once the output unit has stopped).
+    /// on the carrier (for eight, once the output unit has stopped). A channel count the route refuses
+    /// (the host's eight on a route of six, or on the empty route of an HDMI link gone: -50, at every
+    /// give-back on 2026-12-21) is cleared to no preference instead, rather than leave the carrier's.
     func giveBack() {
         lock.lock()
         defer { lock.unlock() }
@@ -257,7 +271,29 @@ final class CarrierHold: @unchecked Sendable {
         self.before = nil
         heldShape = nil
         for refused in session.putBack(multichannel: before.multichannel, sampleRate: before.rate, channels: before.channels) {
-            EngineLog.emit("[Passthrough] putting the session back: refused \(refused)", category: .engine)
+            switch refused.write {
+            case .multichannel:
+                EngineLog.emit("[Passthrough] putting the session back: refused multichannel \(before.multichannel): \(refused.error)",
+                               category: .engine)
+            case .rate:
+                EngineLog.emit("[Passthrough] putting the session back: refused rate \(Int(before.rate)): \(refused.error)",
+                               category: .engine)
+            case .channels:
+                let cleared: String
+                if before.channels == 0 {
+                    cleared = "nothing else to put"
+                } else {
+                    do {
+                        try session.preferChannels(0)
+                        cleared = "no channel preference instead"
+                    } catch {
+                        cleared = "no channel preference refused too: \(error)"
+                    }
+                }
+                EngineLog.emit("[Passthrough] putting the session back: channels \(before.channels == 0 ? "no preference" : String(before.channels)) "
+                               + "refused (\(refused.error)), the route's maximum \(session.maximumOutputNumberOfChannels): \(cleared)",
+                               category: .engine)
+            }
         }
         // The mode only if it is still the one a shape set: another's change is that one's.
         if before.mode != Self.defaultMode, session.modeName == Self.defaultMode {
