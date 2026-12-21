@@ -206,20 +206,21 @@ final class ReceiverSoundTests: XCTestCase {
                                 makeOutput: { log.add("output"); return kept.make(log, $0) },
                                 makeTicks: { kept.ticksForNewest() })
         let first = ReceiverSound(line: line), second = ReceiverSound(line: line)
-        XCTAssertTrue(first.opensFromRest, "nothing open")
+        XCTAssertTrue(first.opensFromRest(on: .twoChannel), "nothing open")
         _ = await open(first, Self.dolbyPlus)
-        XCTAssertFalse(first.opensFromRest, "its own stream goes on")
-        XCTAssertTrue(second.opensFromRest, "another player's stream ends first")
+        XCTAssertFalse(first.opensFromRest(on: .twoChannel), "its own stream goes on")
+        XCTAssertTrue(first.opensFromRest(on: .eightChannel), "a track of another shape ends the stream and opens from rest")
+        XCTAssertTrue(second.opensFromRest(on: .twoChannel), "another player's stream ends first")
         first.hold()
         _ = await open(first, Self.dolbyPlus, source: ClipSource())
-        XCTAssertFalse(first.opensFromRest, "the stream went on into the next title")
+        XCTAssertFalse(first.opensFromRest(on: .twoChannel), "the stream went on into the next title")
         guard let output = kept.outputs.last else { return XCTFail("no output") }
         let closing = first.close()
-        XCTAssertTrue(first.opensFromRest, "a close said since its open, its turn not yet run")
+        XCTAssertTrue(first.opensFromRest(on: .twoChannel), "a close said since its open, its turn not yet run")
         playOut(output)
         await closing.value
         session.leavesByHDMI = false
-        XCTAssertFalse(first.opensFromRest, "off HDMI no reset runs")
+        XCTAssertFalse(first.opensFromRest(on: .twoChannel), "off HDMI no reset runs")
     }
 
     /// DTS's core and DTS-HD are two formats on the stream: from a track of one to a track of the other

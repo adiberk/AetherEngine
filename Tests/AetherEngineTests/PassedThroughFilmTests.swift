@@ -28,6 +28,7 @@ struct PassedThroughFilmTests {
             get { lock.withLock { _opensFromRest } }
             set { lock.withLock { _opensFromRest = newValue } }
         }
+        func opensFromRest(on shape: Carrier) -> Bool { opensFromRest }
         var opensWaiting: Int { lock.withLock { answers.count } }
         private func say(_ word: String) { lock.withLock { _words.append(word) } }
 

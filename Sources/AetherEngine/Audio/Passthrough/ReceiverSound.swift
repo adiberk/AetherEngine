@@ -57,10 +57,11 @@ protocol PassedThroughSound: AnyObject, Sendable {
     /// The player goes: the stream ends on a whole burst (at once past `closeWithin`), then the carrier
     /// is given back; the turn, for whoever must wait for it to end.
     @discardableResult func close() -> Task<Void, Never>
-    /// Whether an open said now would open from rest behind the receiver's reset, as the open's own turn
-    /// decides it: no stream of this player's open (or a close said since its last open) and the sound
-    /// leaving by HDMI. False while its own stream goes on into the next open.
-    var opensFromRest: Bool { get }
+    /// Whether an open said now of a track riding `shape` would open from rest behind the receiver's
+    /// reset, as the open's own turn decides it: no stream of this player's open on that shape (or a
+    /// close said since its last open) and the sound leaving by HDMI. False while its own stream goes on
+    /// into the next open.
+    func opensFromRest(on shape: Carrier) -> Bool
 }
 
 /// What a host hears from a passed-through title's sound.
@@ -109,7 +110,7 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
     var counted: ReceiverStream.Counters? { line.stream(of: caller)?.counted }
     func outputChanged() { line.outputChanged(caller: caller) }
     func close() -> Task<Void, Never> { line.close(caller: caller) }
-    var opensFromRest: Bool { line.opensFromRest(caller: caller) }
+    func opensFromRest(on shape: Carrier) -> Bool { line.opensFromRest(caller: caller, on: shape) }
 }
 
 /// The process's one receiver line: the one owner of everything the receiver hears from us, in one
@@ -222,12 +223,13 @@ final class ReceiverLine: @unchecked Sendable {
         lock.withLock { opened?.caller == caller ? opened?.stream : nil }
     }
 
-    /// Whether an open `caller` said now would open from rest behind the reset, read as its turn
-    /// (`opening`) will decide it: unless a stream of the caller's own is open with no close said since its
-    /// last open, it opens from rest, and the reset runs while the sound leaves by HDMI.
-    func opensFromRest(caller: Int) -> Bool {
+    /// Whether an open `caller` said now of a track riding `shape` would open from rest behind the reset,
+    /// read as its turn (`opening`) will decide it: unless a stream of the caller's own is open on that
+    /// shape with no close said since its last open, it opens from rest (a stream on another shape ends
+    /// first), and the reset runs while the sound leaves by HDMI.
+    func opensFromRest(caller: Int, on shape: Carrier) -> Bool {
         let goesOn = lock.withLock { () -> Bool in
-            guard let opened, opened.caller == caller else { return false }
+            guard let opened, opened.caller == caller, opened.silence.format.carrier == shape else { return false }
             return (closedThrough[caller] ?? 0) < opened.openSaid
         }
         return !goesOn && carrier.leavesByHDMI

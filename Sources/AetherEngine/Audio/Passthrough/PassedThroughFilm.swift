@@ -106,9 +106,9 @@ final class PassedThroughFilm {
     /// starts no sooner); nil with no stream open. Read on any thread.
     nonisolated var soundLosesNothingFrom: CMTime? { sound.losesNothingFrom }
 
-    /// Whether a title passed through now would open its stream from rest, behind the receiver's reset,
-    /// rather than go on in the stream open (`PassedThroughSound.opensFromRest`).
-    var opensFromRest: Bool { sound.opensFromRest }
+    /// Whether `track` passed through now would open its stream from rest, behind the receiver's reset,
+    /// rather than go on in the stream open (`PassedThroughSound.opensFromRest(on:)`).
+    func opensFromRest(_ track: PassedThroughTrack) -> Bool { sound.opensFromRest(on: track.format.carrier) }
 
     // MARK: - What the host reports
 
@@ -124,7 +124,7 @@ final class PassedThroughFilm {
         running = false
         seeking = false
         decodedForTheRoute = false
-        guard sound.opensFromRest, let first = beforeFromRest() else { return open(track, asked: asked, title: this) }
+        guard opensFromRest(track), let first = beforeFromRest() else { return open(track, asked: asked, title: this) }
         Task { [weak self] in
             await first()
             guard let self, self.title == this, self.phase == .opening else { return }
