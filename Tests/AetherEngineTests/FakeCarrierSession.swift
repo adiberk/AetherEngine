@@ -26,7 +26,10 @@ final class FakeCarrierSession: CarrierSession {
     var refusesPuttingBack: Set<String> = []
     /// The channel count past which the session throws, as a route refusing an ask does (-50).
     var throwsAbove: Int?
-    /// Every write, in order: "carrier <rate> <channels or -> <active>", "active multichannel <bool>", "channels <n>".
+    /// The mode the engine sets as it starts a film (`.moviePlayback`), until something asks another.
+    var modeName = "AVAudioSessionModeMoviePlayback"
+    /// Every write, in order: "carrier <rate> <channels or -> <active>", "active multichannel <bool>", "channels <n>",
+    /// "mode <name>".
     let log = StepLog()
 
     func ask(multichannel: Bool, sampleRate: Double, channels: Int?, activate: Bool) throws {
@@ -47,6 +50,11 @@ final class FakeCarrierSession: CarrierSession {
     func activate(multichannel: Bool) throws {
         log.add("active multichannel \(multichannel)")
         supportsMultichannelContent = multichannel
+    }
+
+    func setMode(named name: String) throws {
+        log.add("mode \(name)")
+        modeName = name
     }
 
     func preferChannels(_ count: Int) throws {

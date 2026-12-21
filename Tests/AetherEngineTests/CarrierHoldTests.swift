@@ -4,6 +4,9 @@ import XCTest
 /// The carrier in the session (`CarrierHold`): asked, read back, remembered and put back; a refusal
 /// left for its caller to give back once nothing plays on it.
 final class CarrierHoldTests: XCTestCase {
+    static let defaultMode = "AVAudioSessionModeDefault"
+    static let movieMode = "AVAudioSessionModeMoviePlayback"
+
     func testTheCarrierIsRefusedWhenEverythingGoesOutAsDolbyMAT() {
         XCTAssertEqual(CarrierHold.verdict(grantedRate: 192_000, outputChannels: 2, ioBufferDuration: 0.0053, carrier: .twoChannel), .held)
         XCTAssertEqual(CarrierHold.verdict(grantedRate: 48_000, outputChannels: 32, ioBufferDuration: 0.0200, carrier: .twoChannel), .refused(.outputWrapsInDolbyMAT))
@@ -89,13 +92,53 @@ final class CarrierHoldTests: XCTestCase {
         session.supportsMultichannelContent = false
         let carrier = CarrierHold(session: session)
         XCTAssertEqual(carrier.hold(.eightChannel), .held)
-        XCTAssertEqual(session.log.steps, ["active multichannel true", "channels 8", "channels 0", "carrier 192000 - true"])
+        XCTAssertEqual(session.log.steps, ["mode \(Self.defaultMode)", "active multichannel true", "channels 8", "channels 0",
+                                           "carrier 192000 - true"])
         XCTAssertEqual(session.preferredOutputNumberOfChannels, 0)
         XCTAssertEqual(session.outputNumberOfChannels, 8)
         carrier.giveBack()
         XCTAssertEqual(session.preferredSampleRate, 48_000)
         XCTAssertEqual(session.preferredOutputNumberOfChannels, 6)
         XCTAssertFalse(session.supportsMultichannelContent)
+        XCTAssertEqual(session.log.steps.last, "mode \(Self.movieMode)", "the mode from before, put back last")
+    }
+
+    /// Eight channels run in the default mode, set before anything else is asked (in movie playback the
+    /// system adds a dialogue processor to the mix as the output unit connects, upstream issue 1302), and
+    /// the mode from before is put back as the carrier is given back, only if it is still the one we set.
+    func testEightChannelsRunInTheDefaultModeAndTheOldModeComesBack() {
+        let session = FakeCarrierSession()
+        let carrier = CarrierHold(session: session)
+        XCTAssertEqual(carrier.hold(.eightChannel), .held)
+        XCTAssertEqual(session.log.steps.first, "mode \(Self.defaultMode)")
+        XCTAssertEqual(session.modeName, Self.defaultMode)
+        carrier.giveBack()
+        XCTAssertEqual(session.modeName, Self.movieMode)
+
+        // A mode something else set while it was held is that one's: left as it is.
+        XCTAssertEqual(carrier.hold(.eightChannel), .held)
+        session.modeName = "AVAudioSessionModeSpokenAudio"
+        let written = session.log.steps.count
+        carrier.giveBack()
+        XCTAssertFalse(session.log.steps.dropFirst(written).contains { $0.hasPrefix("mode") })
+
+        // A session already in the default mode is not asked it, and nothing is put back.
+        let idle = FakeCarrierSession()
+        idle.modeName = Self.defaultMode
+        let other = CarrierHold(session: idle)
+        XCTAssertEqual(other.hold(.eightChannel), .held)
+        other.giveBack()
+        XCTAssertFalse(idle.log.steps.contains { $0.hasPrefix("mode") })
+    }
+
+    /// Two channels never touch the mode: their asks are the ones heard.
+    func testTwoChannelsLeaveTheModeAlone() {
+        let session = FakeCarrierSession()
+        let carrier = CarrierHold(session: session)
+        XCTAssertEqual(carrier.hold(.twoChannel), .held)
+        carrier.giveBack()
+        XCTAssertFalse(session.log.steps.contains { $0.hasPrefix("mode") })
+        XCTAssertEqual(session.modeName, Self.movieMode)
     }
 
     /// A route that offers fewer than eight channels, read from the active session, is refused with
@@ -105,8 +148,9 @@ final class CarrierHoldTests: XCTestCase {
         session.maximumOutputNumberOfChannels = 6
         let carrier = CarrierHold(session: session)
         XCTAssertEqual(carrier.hold(.eightChannel), .refused(.notEnoughChannels(available: 6)))
-        XCTAssertEqual(session.log.steps, ["active multichannel true"])
+        XCTAssertEqual(session.log.steps, ["mode \(Self.defaultMode)", "active multichannel true"])
         carrier.giveBack()
+        XCTAssertEqual(session.modeName, Self.movieMode)
         XCTAssertEqual(carrier.hold(.twoChannel), .held, "two channels are not barred by it")
     }
 
@@ -125,7 +169,7 @@ final class CarrierHoldTests: XCTestCase {
         session.throwsAbove = 6
         let carrier = CarrierHold(session: session)
         XCTAssertEqual(carrier.hold(.eightChannel), .refused(.notEnoughChannels(available: 8)))
-        XCTAssertEqual(session.log.steps, ["active multichannel true", "channels 8", "channels 0"])
+        XCTAssertEqual(session.log.steps, ["mode \(Self.defaultMode)", "active multichannel true", "channels 8", "channels 0"])
         carrier.giveBack()
         XCTAssertFalse(carrier.isHeld)
     }

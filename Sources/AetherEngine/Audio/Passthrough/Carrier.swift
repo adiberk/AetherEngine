@@ -27,12 +27,14 @@ struct Carrier: Equatable, Sendable {
     /// owner's soundbar. Its asks are the ones heard there, unchanged.
     static let twoChannel = Carrier(channels: 2, multichannelContent: false, readsMaximumFirst: false, clearsChannelPreference: false,
                                     asksAgainWhileHeld: true, atmosBeforeRate: true,
-                                    grantedChannels: 0...2, barredAfterAudioServerReset: false, output: .renderer)
+                                    grantedChannels: 0...2, barredAfterAudioServerReset: false, runsInDefaultMode: false,
+                                    output: .renderer)
     /// Eight channels: TrueHD's standard carrier, one MAT frame every 20 ms. Upstream's way, never heard
     /// here (HomeTV's `docs/plans/truehd-eight-channel.md`).
     static let eightChannel = Carrier(channels: 8, multichannelContent: true, readsMaximumFirst: true, clearsChannelPreference: true,
                                       asksAgainWhileHeld: false, atmosBeforeRate: false,
-                                      grantedChannels: 8...8, barredAfterAudioServerReset: true, output: .outputUnit)
+                                      grantedChannels: 8...8, barredAfterAudioServerReset: true, runsInDefaultMode: true,
+                                      output: .outputUnit)
 
     let channels: Int
     /// Whether the session says it supplies multichannel content while the shape is held: off for two,
@@ -65,6 +67,12 @@ struct Carrier: Equatable, Sendable {
     /// refuses it until the app starts again: the service crashed under eight channels at 192 kHz on the
     /// tvOS 27.4 beta (upstream issue 1302), and a crash at every title must never follow.
     let barredAfterAudioServerReset: Bool
+    /// Whether the session is put in its default mode while the shape is held, before anything else is
+    /// asked, and the mode from before put back as it is given back: eight, since in movie playback the
+    /// system adds its dialogue processor to the mix as the output unit connects and the bursts come out
+    /// as static, then silence (upstream issue 1302, a Samsung HW-Q990F, 2026-12-19). Two leave the mode
+    /// as it is: their asks were heard working in movie playback.
+    let runsInDefaultMode: Bool
     let output: Output
 
     var bytesPerFrame: Int { channels * Self.bits / 8 }

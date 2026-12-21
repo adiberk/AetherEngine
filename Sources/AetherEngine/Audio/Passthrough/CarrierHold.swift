@@ -24,6 +24,10 @@ protocol CarrierSession: AnyObject {
     /// multichannel content, the rate (a rate of 0, no preference, is left as it stands: nothing clears
     /// one), the channels (0 is no preference). Each write the session refused, named with its error.
     func putBack(multichannel: Bool, sampleRate: Double, channels: Int) -> [String]
+    /// The session's mode, by name (`AVAudioSession.Mode`'s raw value).
+    var modeName: String { get }
+    /// The session in the mode named `name`.
+    func setMode(named name: String) throws
 }
 
 #if os(iOS) || os(tvOS)
@@ -60,6 +64,12 @@ extension AVAudioSession: CarrierSession {
         }
         return refused
     }
+
+    var modeName: String { mode.rawValue }
+
+    func setMode(named name: String) throws {
+        try setMode(Mode(rawValue: name))
+    }
 }
 #endif
 
@@ -84,6 +94,8 @@ final class CarrierHold: @unchecked Sendable {
 
     /// How long after a shape barred by an audio service reset is asked a reset still bars it: upstream's.
     static let audioServerResetWindow: TimeInterval = 10
+    /// The session's default mode by name: `AVAudioSession.Mode.default`'s raw value.
+    static let defaultMode = "AVAudioSessionModeDefault"
 
     private static let making = NSLock()
     nonisolated(unsafe) private static var one: CarrierHold?
@@ -120,7 +132,7 @@ final class CarrierHold: @unchecked Sendable {
     private let now: @Sendable () -> TimeInterval
     private let lock = NSLock()
     /// What the session had before the first write: what giving back puts back.
-    private var before: (rate: Double, channels: Int, multichannel: Bool)?
+    private var before: (rate: Double, channels: Int, multichannel: Bool, mode: String)?
     /// The shape last asked that an audio service reset bars, and when.
     private var barrable: (carrier: Carrier, askedAt: TimeInterval)?
     /// The shapes an audio service reset has barred until the app starts again.
@@ -160,6 +172,7 @@ final class CarrierHold: @unchecked Sendable {
         }
         guard carrier.readsMaximumFirst else { return nil }
         noteBefore(session)
+        askDefaultMode(carrier, session)
         do {
             try session.activate(multichannel: carrier.multichannelContent)
         } catch {
@@ -189,8 +202,10 @@ final class CarrierHold: @unchecked Sendable {
         defer { lock.unlock() }
         guard let session else { return .refused(.noAudioSession) }
         let wasHeld = before != nil
+        if heldShape == carrier { sayWhatMoved(carrier, session) }
         noteBefore(session)
         noteAsked(carrier)
+        askDefaultMode(carrier, session)
         do {
             if carrier.clearsChannelPreference {
                 if let refused = askAndClear(carrier, session) { return .refused(refused) }
@@ -223,6 +238,7 @@ final class CarrierHold: @unchecked Sendable {
         defer { lock.unlock() }
         guard let session else { return .refused(.noAudioSession) }
         if barred.contains(carrier) { return .refused(.audioServerReset) }
+        sayWhatMoved(carrier, session)
         let verdict = Self.verdict(grantedRate: session.sampleRate, outputChannels: session.outputNumberOfChannels,
                                    ioBufferDuration: session.ioBufferDuration, carrier: carrier)
         EngineLog.emit("[Passthrough] the held \(carrier.channels)-channel carrier read back, nothing asked: rate=\(Int(session.sampleRate)) "
@@ -232,7 +248,8 @@ final class CarrierHold: @unchecked Sendable {
 
     /// Puts back the rate, channels and multichannel setting from before the first write, if something
     /// of ours wrote the session, "no channel preference" included, each write tried whatever another
-    /// did. Only once nothing plays on the carrier.
+    /// did, then the mode, if a shape set the default one and it still reads so. Only once nothing plays
+    /// on the carrier (for eight, once the output unit has stopped).
     func giveBack() {
         lock.lock()
         defer { lock.unlock() }
@@ -241,6 +258,15 @@ final class CarrierHold: @unchecked Sendable {
         heldShape = nil
         for refused in session.putBack(multichannel: before.multichannel, sampleRate: before.rate, channels: before.channels) {
             EngineLog.emit("[Passthrough] putting the session back: refused \(refused)", category: .engine)
+        }
+        // The mode only if it is still the one a shape set: another's change is that one's.
+        if before.mode != Self.defaultMode, session.modeName == Self.defaultMode {
+            do {
+                try session.setMode(named: before.mode)
+                EngineLog.emit("[Passthrough] session mode default -> \(before.mode), put back", category: .engine)
+            } catch {
+                EngineLog.emit("[Passthrough] the session mode \(before.mode) not put back: \(error)", category: .engine)
+            }
         }
         EngineLog.emit("[Passthrough] carrier given back: rate \(Int(before.rate)), "
                        + "channels \(before.channels == 0 ? "no preference" : String(before.channels)), "
@@ -263,18 +289,21 @@ final class CarrierHold: @unchecked Sendable {
 
     // MARK: - The receiver's reset (`ReceiverReset`)
 
-    /// The reset's steps before its silent Atmos, for `carrier`: multichannel content as the shape has it,
-    /// the session active, then the shape's channels asked and the preference cleared (upstream's
-    /// `settleOnTransportChannels`, then `clearChannelPreference`), whatever the session reads: its count
-    /// reads back late, and a session read as two just after the app asked for the output's all (32,
-    /// heard 2026-12-20, 13:57:21) never had two asked, and the bar stayed in static. Never past the route's maximum where the shape
-    /// reads it (`Carrier.readsMaximumFirst`).
+    /// The reset's steps before its silent Atmos, for `carrier`: the default mode where the shape runs in
+    /// it, multichannel content as the shape has it, the session active, then the shape's channels asked
+    /// and the preference cleared (upstream's `settleOnTransportChannels`, then `clearChannelPreference`),
+    /// whatever the session reads: its count reads back late, and a session read as two just after the
+    /// app asked for the output's all (32, heard 2026-12-20, 13:57:21) never had two asked, and the bar
+    /// stayed in static; and after an eight-channel run the output was seen to stay at eight with its
+    /// preference cleared until two were asked then cleared (upstream issue 1302, 2026-12-20). Never past
+    /// the route's maximum where the shape reads it (`Carrier.readsMaximumFirst`).
     func readyForReset(_ carrier: Carrier) {
         lock.lock()
         defer { lock.unlock() }
         guard let session else { return }
         noteBefore(session)
         noteAsked(carrier)
+        askDefaultMode(carrier, session)
         do {
             try session.activate(multichannel: carrier.multichannelContent)
         } catch {
@@ -317,7 +346,38 @@ final class CarrierHold: @unchecked Sendable {
     /// Caller holds `lock`.
     private func noteBefore(_ session: any CarrierSession) {
         guard before == nil else { return }
-        before = (session.preferredSampleRate, session.preferredOutputNumberOfChannels, session.supportsMultichannelContent)
+        before = (session.preferredSampleRate, session.preferredOutputNumberOfChannels, session.supportsMultichannelContent,
+                  session.modeName)
+    }
+
+    /// Caller holds `lock`. The default mode, for a shape that runs in it and a session not in it yet.
+    private func askDefaultMode(_ carrier: Carrier, _ session: any CarrierSession) {
+        let mode = session.modeName
+        guard carrier.runsInDefaultMode, mode != Self.defaultMode else { return }
+        do {
+            try session.setMode(named: Self.defaultMode)
+            EngineLog.emit("[Passthrough] session mode \(mode) -> default while the \(carrier.channels)-channel carrier plays",
+                           category: .engine)
+        } catch {
+            EngineLog.emit("[Passthrough] the session refused the default mode: \(error)", category: .engine)
+        }
+    }
+
+    /// Caller holds `lock`, with `carrier` held. Says so when the rate, or the mode where the shape set
+    /// it, has moved from what was asked: something outside the engine wrote the session while bursts
+    /// play (a host's own session setup at a play or a seek turned every 192 kHz stream to white noise,
+    /// upstream issue 1302). Read where the session is already looked at again, never observed.
+    private func sayWhatMoved(_ carrier: Carrier, _ session: any CarrierSession) {
+        let rate = Int(session.sampleRate)
+        if rate != Carrier.rate {
+            EngineLog.emit("[Passthrough] the session's rate went from \(Carrier.rate) to \(rate) Hz while bursts play: "
+                           + "something outside the engine changed it", category: .engine)
+        }
+        let mode = session.modeName
+        if carrier.runsInDefaultMode, mode != Self.defaultMode {
+            EngineLog.emit("[Passthrough] the session's mode went from default to \(mode) while bursts play: "
+                           + "something outside the engine changed it", category: .engine)
+        }
     }
 
     /// Caller holds `lock`. A shape an audio service reset bars is noted as asked now, and the reset is

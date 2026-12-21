@@ -234,7 +234,8 @@ final class ReceiverSoundTests: XCTestCase {
     /// TrueHD rides eight channels and every other format two: a TrueHD title after a Dolby Digital Plus
     /// one on the same player ends the stream on a whole burst, gives its carrier back, and opens from
     /// rest behind the eight-channel reset, on an output made for eight channels, the carrier asked in
-    /// its own order; back to Dolby Digital Plus the same way. Never one stream changing its shape.
+    /// its own order, in the default mode; back to Dolby Digital Plus the same way, the mode from before
+    /// put back once the output unit has stopped. Never one stream changing its shape.
     func testATrackOfAnotherShapeEndsTheStreamAndOpensFromRestOnItsOwn() async {
         let sound = sound()
         let (asked, kept) = (asked, kept)
@@ -244,7 +245,8 @@ final class ReceiverSoundTests: XCTestCase {
         playOut(kept.outputs[0])
         let verdict = await toTrueHD.value
         XCTAssertEqual(verdict, .sends(.trueHD, SilentFrames.silence(for: .trueHD, sampleRate: 48_000, channels: 6)!))
-        XCTAssertEqual(steps(from: "output stopped"), ["output stopped", Self.givenBack, "active multichannel true", "reset 8",
+        XCTAssertEqual(steps(from: "output stopped"), ["output stopped", Self.givenBack, "mode AVAudioSessionModeDefault",
+                                                       "active multichannel true", "reset 8",
                                                        "active multichannel true", "channels 8", "channels 0", "carrier 192000 - true",
                                                        "output 8"])
         XCTAssertEqual(kept.outputs.count, 2)
@@ -253,7 +255,9 @@ final class ReceiverSoundTests: XCTestCase {
         let back = Task { await sound.open(Self.dolbyPlus, source: ClipSource(), asked: asked) { kept.hear($0) } }
         playOut(kept.outputs[1])
         _ = await back.value
-        XCTAssertEqual(Array(session.log.steps.suffix(5)), ["output stopped", Self.givenBack, "reset", "carrier 192000 2 true", "output"])
+        XCTAssertEqual(Array(session.log.steps.suffix(6)), ["output stopped", Self.givenBack, "mode AVAudioSessionModeMoviePlayback",
+                                                            "reset", "carrier 192000 2 true", "output"],
+                       "the default mode put back once the output unit has stopped, before the two-channel reset")
         XCTAssertEqual(reset.runs, 3)
         await close(sound)
     }

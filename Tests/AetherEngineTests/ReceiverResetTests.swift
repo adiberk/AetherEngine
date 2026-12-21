@@ -60,12 +60,13 @@ final class ReceiverResetTests: XCTestCase {
         XCTAssertTrue(session.supportsMultichannelContent)
     }
 
-    /// Eight channels: upstream's eight-channel preparation, multichannel on, eight asked and cleared
+    /// Eight channels: upstream's eight-channel preparation, in the default mode, multichannel on, eight asked and cleared
     /// whatever the session reads, no silent Atmos, then the rate and the settle.
     func testTheEightChannelResetAsksEightAndClearsItWithNoAtmos() async {
         let session = FakeCarrierSession()
         await reset(session).run(for: .eightChannel)
         XCTAssertEqual(session.log.steps, [
+            "mode AVAudioSessionModeDefault",
             "active multichannel true",
             "channels 0",
             "channels 8",
@@ -107,4 +108,5 @@ final class ReceiverResetTests: XCTestCase {
             "carrier 192000 2 true",
         ])
     }
+
 }
