@@ -60,15 +60,14 @@ final class ReceiverResetTests: XCTestCase {
         XCTAssertTrue(session.supportsMultichannelContent)
     }
 
-    /// Eight channels: upstream's eight-channel preparation, in the default mode, multichannel on, eight asked and cleared
-    /// whatever the session reads, no silent Atmos, then the rate and the settle.
+    /// Eight channels: upstream's eight-channel preparation, in the default mode, multichannel on, eight
+    /// asked and cleared whatever the session reads, no silent Atmos, then the rate and the settle.
     func testTheEightChannelResetAsksEightAndClearsItWithNoAtmos() async {
         let session = FakeCarrierSession()
         await reset(session).run(for: .eightChannel)
         XCTAssertEqual(session.log.steps, [
             "mode AVAudioSessionModeDefault",
             "active multichannel true",
-            "channels 0",
             "channels 8",
             "channels 0",
             "carrier 192000 - false",
@@ -85,8 +84,8 @@ final class ReceiverResetTests: XCTestCase {
     }
 
     /// The two-channel shape asks what `one-stream` asked, every step of the reset and the hold, on a
-    /// session that is idle (no channels read, no maximum): the two channels asked and cleared since it
-    /// reads another count, the silent Atmos, the rate, the settle, then the hold's one ask; and a
+    /// session that is idle (no channels read, no maximum): the two channels asked and cleared whatever it
+    /// reads (one-stream's 8c821bbd), the silent Atmos, the rate, the settle, then the hold's one ask; and a
     /// read-back of no channels is held, as `<= 2` held it.
     func testTheTwoChannelShapeAsksExactlyWhatOneStreamAsked() async {
         let session = FakeCarrierSession()
@@ -97,7 +96,6 @@ final class ReceiverResetTests: XCTestCase {
         XCTAssertEqual(carrier.hold(.twoChannel), .held)
         XCTAssertEqual(session.log.steps, [
             "active multichannel false",
-            "channels 0",
             "channels 2",
             "channels 0",
             "atmos start",

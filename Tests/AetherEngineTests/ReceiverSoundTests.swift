@@ -203,7 +203,7 @@ final class ReceiverSoundTests: XCTestCase {
     func testAnOpenOpensFromRestUnlessItsOwnStreamGoesOn() async {
         let (kept, log) = (kept, session.log)
         let line = ReceiverLine(carrier: carrier, reset: reset,
-                                makeOutput: { log.add("output"); return kept.make(log) },
+                                makeOutput: { log.add("output"); return kept.make(log, $0) },
                                 makeTicks: { kept.ticksForNewest() })
         let first = ReceiverSound(line: line), second = ReceiverSound(line: line)
         XCTAssertTrue(first.opensFromRest, "nothing open")

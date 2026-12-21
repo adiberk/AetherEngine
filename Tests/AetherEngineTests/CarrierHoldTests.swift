@@ -42,7 +42,7 @@ final class CarrierHoldTests: XCTestCase {
         let session = FakeCarrierSession()
         session.preferredOutputNumberOfChannels = 0
         let carrier = CarrierHold(session: session)
-        XCTAssertEqual(carrier.hold(), .held)
+        XCTAssertEqual(carrier.hold(.twoChannel), .held)
         XCTAssertEqual(session.preferredOutputNumberOfChannels, 2)
         carrier.giveBack()
         XCTAssertEqual(session.preferredOutputNumberOfChannels, 0, "our two channels left as the session's preference")
