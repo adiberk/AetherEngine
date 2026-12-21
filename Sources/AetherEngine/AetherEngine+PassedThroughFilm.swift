@@ -36,7 +36,8 @@ extension AetherEngine {
     /// A native load whose passed-through track will open the receiver's stream from rest, behind its
     /// reset, on an engine the last session left as it was (no final stop between), starts as a load
     /// after a final stop does, before that reset: criteria carried over from the last session go back to
-    /// the panel's default and are written again, and a native host kept from it is let go, so this load
+    /// the panel's default and are written again (`modeToWriteAgain`, here ahead of the item's load so
+    /// the picture never loads under the switch), and a native host kept from it is let go, so this load
     /// makes its own. Heard on the owner's bar (2026-12-20): every start after a final stop was clean,
     /// and every reload that skipped its mode write as unchanged on a kept host was static; which of the
     /// two clears it is not known, so both. A title not passed through, or whose stream goes on (the next
@@ -44,16 +45,9 @@ extension AetherEngine {
     func startFreshForTheReceiver(_ session: HLSVideoEngine, generation: UInt64) async throws {
         guard session.passedThroughTrack != nil,
               passedThroughFilm?.opensFromRest ?? CarrierHold.shared.leavesByHDMI else { return }
-        if displayCriteria.holdsCarriedCriteria {
-            if SharedOutputCoordinator.shared.othersActive(besides: ObjectIdentifier(self)) {
-                EngineLog.emit("[Passthrough] a fresh start for the receiver's stream: another player holds the panel's mode, "
-                               + "so it is not written again", category: .engine)
-            } else {
-                EngineLog.emit("[Passthrough] a fresh start for the receiver's stream: the mode carried over goes back "
-                               + "to the default and is written again", category: .engine)
-                await displayCriteria.writeAgainFromDefault(isCurrent: { self.loadGeneration == generation })
-                try checkLoadCurrent(generation)
-            }
+        if let write = modeToWriteAgain() {
+            await write()
+            try checkLoadCurrent(generation)
         }
         if let kept = nativeHost {
             kept.tearDown()
@@ -62,6 +56,28 @@ extension AetherEngine {
             pendingInPlaceItemHandover = false
             EngineLog.emit("[Passthrough] a fresh start for the receiver's stream: native host \(kept.number), kept from the last "
                            + "session, is let go", category: .engine)
+        }
+    }
+
+    /// The mode half of a fresh start, for a stream about to open from rest: criteria this engine wrote
+    /// for a session that has ended go back to the panel's default and are written again, the display
+    /// waited for if it is away (`DisplayCriteriaController.writeAgainFromDefault`). Nil when there is
+    /// nothing to write (criteria written for this session, none, or another player's). The film waits
+    /// for it before every open from rest (`PassedThroughFilm.load`), whichever path asked: the software
+    /// host's, a native load's (which has run it already, ahead of its item, so it is nil there).
+    func modeToWriteAgain() -> (@MainActor () async -> Void)? {
+        guard displayCriteria.holdsCarriedCriteria else { return nil }
+        if SharedOutputCoordinator.shared.othersActive(besides: ObjectIdentifier(self)) {
+            EngineLog.emit("[Passthrough] a fresh start for the receiver's stream: another player holds the panel's mode, "
+                           + "so it is not written again", category: .engine)
+            return nil
+        }
+        let generation = loadGeneration
+        return { [weak self] in
+            guard let self else { return }
+            EngineLog.emit("[Passthrough] a fresh start for the receiver's stream: the mode carried over goes back "
+                           + "to the default and is written again", category: .engine)
+            await self.displayCriteria.writeAgainFromDefault(isCurrent: { self.loadGeneration == generation })
         }
     }
 
@@ -106,7 +122,8 @@ extension AetherEngine {
             sound: ReceiverSound(line: .shared),
             soundLeavesByHDMI: { CarrierHold.shared.leavesByHDMI },
             picture: { [weak self] in self?.filmsHostReading() },
-            order: { [weak self] order in self?.passedThroughFilmOrdered(order) })
+            order: { [weak self] order in self?.passedThroughFilmOrdered(order) },
+            beforeFromRest: { [weak self] in self?.modeToWriteAgain() })
         passedThroughFilm = film
         return film
     }
@@ -120,14 +137,23 @@ extension AetherEngine {
             } else {
                 nativeHost?.play()
             }
-        case .followSoundClock:
-            nativeHost?.followSoundClock()
         case .decode(let why):
             moveToDecodedSound(why)
         case .passThroughAgain:
-            EngineLog.emit("[AetherEngine] the sound leaves by HDMI again: the title is passed through again at its place",
+            // Back from the background the host rebuilds the session itself, and that load opens it.
+            guard !needsForegroundVideoRestore else {
+                return EngineLog.emit("[AetherEngine] the output is back: the host's own rebuild passes the title through again",
+                                      category: .engine)
+            }
+            EngineLog.emit("[AetherEngine] the output is back: the title is reloaded at its place, passed through",
                            category: .engine)
-            reloadAtItsPlace()
+            Task { [weak self] in
+                guard let self else { return }
+                let gen = self.loadGeneration
+                await self.displayCriteria.waitForTheDisplay(isCurrent: { self.loadGeneration == gen })
+                guard self.loadGeneration == gen else { return }
+                self.reloadAtItsPlace()
+            }
         }
     }
 

@@ -33,12 +33,10 @@ final class PassedThroughFilm {
         case play
         /// Move the title to decoded sound at its place, playing or paused as it was, and say why.
         case decode(AudioPassthroughRefusal)
-        /// Move a title that went to decoded sound when its sound left HDMI back to passthrough at its
-        /// place: the sound leaves by HDMI again.
+        /// Reload the title at its place, passed through: the output is back (the sound leaves by HDMI
+        /// again after it went to decoded sound for that, or the app or an interruption gave the output
+        /// back). Its stream opens from rest in that reload, as a start's does.
         case passThroughAgain
-        /// Put the picture on the sound's clock (`pictureClock`) now: a stream opened under a picture
-        /// already moving (back from an interruption or from off the front).
-        case followSoundClock
     }
 
     /// How often, while the film plays, the log says how far the picture is from the sound.
@@ -56,14 +54,19 @@ final class PassedThroughFilm {
         /// The last stream is ending before this title's decoded sound.
         case closing
         /// The output is not ours for a while (the app off the front, an interruption): the stream has
-        /// ended and the title waits to open again from rest.
+        /// ended and the title waits for it to come back.
         case away
+        /// The output is back: the title's reload at its place is ordered (`Order.passThroughAgain`).
+        case returning
     }
 
     private let sound: any PassedThroughSound
     private let soundLeavesByHDMI: @MainActor () -> Bool
     private let picture: @MainActor () -> PictureReading?
     private let order: @MainActor (Order) -> Void
+    /// What must come before a stream opens from rest, if anything (the engine's mode written again,
+    /// `AetherEngine.modeToWriteAgain`): nil to open at once.
+    private let beforeFromRest: @MainActor () -> (@MainActor () async -> Void)?
 
     private var phase = Phase.none
     /// Counts the titles, so a late answer for an earlier one is let go.
@@ -78,17 +81,18 @@ final class PassedThroughFilm {
     private var seeking = false
     private var running = false
     private var lastDrift: CMTime?
-    /// The title passed through now, and what was asked: opened again when the output comes back.
-    private var current: (track: PassedThroughTrack, asked: AudioPassthrough)?
     /// The title went to decoded sound because its sound left HDMI: back on HDMI, it is passed through again.
     private var decodedForTheRoute = false
 
     /// `soundLeavesByHDMI` says whether the sound leaves by HDMI now; `picture` reads the picture now
-    /// (nil without one); `order` is the host carrying out what only it can do.
+    /// (nil without one); `order` is the host carrying out what only it can do; `beforeFromRest` gives
+    /// what a stream opening from rest waits for, if anything.
     init(sound: any PassedThroughSound,
          soundLeavesByHDMI: @escaping @MainActor () -> Bool,
          picture: @escaping @MainActor () -> PictureReading?,
-         order: @escaping @MainActor (Order) -> Void) {
+         order: @escaping @MainActor (Order) -> Void,
+         beforeFromRest: @escaping @MainActor () -> (@MainActor () async -> Void)? = { nil }) {
+        self.beforeFromRest = beforeFromRest
         self.sound = sound
         self.soundLeavesByHDMI = soundLeavesByHDMI
         self.picture = picture
@@ -110,6 +114,8 @@ final class PassedThroughFilm {
 
     /// A title whose track is passed through (`asked` the formats the host confirmed) is loading: the
     /// stream is asked for it beside the load (from rest, behind the receiver's reset), never in front.
+    /// This is the one way a stream is asked for: one that opens from rest first waits for what must
+    /// come before it (`beforeFromRest`), and a play waits with it.
     func load(_ track: PassedThroughTrack, asked: AudioPassthrough) {
         title += 1
         let this = title
@@ -117,8 +123,16 @@ final class PassedThroughFilm {
         openingOver = false
         running = false
         seeking = false
-        current = (track, asked)
         decodedForTheRoute = false
+        guard sound.opensFromRest, let first = beforeFromRest() else { return open(track, asked: asked, title: this) }
+        Task { [weak self] in
+            await first()
+            guard let self, self.title == this, self.phase == .opening else { return }
+            self.open(track, asked: asked, title: this)
+        }
+    }
+
+    private func open(_ track: PassedThroughTrack, asked: AudioPassthrough, title this: Int) {
         let format = track.format
         sound.open(track.track, source: track.packets, asked: asked, heard: { [weak self] heard in
             Task { @MainActor in self?.heard(heard, title: this) }
@@ -134,7 +148,6 @@ final class PassedThroughFilm {
         let this = title
         running = false
         phase = .closing
-        current = nil
         let closed = sound.close()
         Task { @MainActor in
             await closed.value
@@ -149,7 +162,7 @@ final class PassedThroughFilm {
     func playAsked() -> Bool {
         playIntended = true
         switch phase {
-        case .opening, .closing, .away:
+        case .opening, .closing, .away, .returning:
             playWaits = true
             return false
         case .open where !openingOver:
@@ -241,7 +254,7 @@ final class PassedThroughFilm {
     /// The output is not ours for a while: the app left the front, or an interruption took the sound.
     /// The stream ends (on a whole burst, at once where the output has stopped) and the carrier is given
     /// back, so whatever the receiver hears meanwhile never meets a stream of ours; the title stays
-    /// passed through and opens again from rest when the output comes back.
+    /// passed through and is reloaded at its place when the output comes back (`outputBack`).
     func outputLeft() {
         guard phase == .open || phase == .opening else { return }
         title += 1
@@ -250,12 +263,15 @@ final class PassedThroughFilm {
         sound.close()
     }
 
-    /// The output is ours again (back in front, the interruption over): the title opens again from rest,
-    /// behind the receiver's reset, and a play waits for its opening; off HDMI, it goes to decoded sound.
+    /// The output is ours again (back in front, the interruption over): the title goes back to the
+    /// receiver's stream by a reload at its place, the load a start takes (so a stream from rest gets
+    /// its fresh start first, on a host of its own), once, and a play waits for it; off HDMI, it goes
+    /// to decoded sound.
     func outputBack() {
-        guard phase == .away, let current else { return }
+        guard phase == .away else { return }
         guard soundLeavesByHDMI() else { return decode(.notHDMI) }
-        load(current.track, asked: current.asked)
+        phase = .returning
+        order(.passThroughAgain)
     }
 
     /// The next title in the same player: the stream holds in silence through its load and goes on.
@@ -264,7 +280,6 @@ final class PassedThroughFilm {
         held()
         seeking = false
         phase = .none
-        current = nil
         openingOver = false
         playWaits = false
     }
@@ -279,7 +294,6 @@ final class PassedThroughFilm {
         playIntended = false
         seeking = false
         phase = .none
-        current = nil
         decodedForTheRoute = false
         return sound.close()
     }
@@ -306,7 +320,7 @@ final class PassedThroughFilm {
         switch verdict {
         case .sends:
             phase = .open
-            if openingOver { streamReady() }
+            if openingOver { playWanted() }
         case .decodes(let why):
             decode(why)
         case .notAFormat:
@@ -319,19 +333,10 @@ final class PassedThroughFilm {
         switch heard {
         case .openingOver:
             openingOver = true
-            if phase == .open { streamReady() }
+            if phase == .open { playWanted() }
         case .decodes(let why):
             decode(why)
         }
-    }
-
-    /// The stream is open and past its opening: a waiting play is ordered; a picture already moving
-    /// (the stream opened again under it) goes onto the new stream's clock and the track runs from it.
-    private func streamReady() {
-        if playWaits { return playWanted() }
-        guard playIntended, !seeking, let reading = picture(), reading.rate == 1 else { return }
-        order(.followSoundClock)
-        pictureMoved(reading, road: "the opening's end")
     }
 
     private func playWanted() {

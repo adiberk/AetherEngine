@@ -90,11 +90,14 @@ struct PassedThroughFilmTests {
         var reading: PictureReading?
         var onHDMI = true
         var orders: [PassedThroughFilm.Order] = []
+        /// What an open from rest waits for, as the engine's fresh start; nil to open at once.
+        var beforeFromRest: (@MainActor () async -> Void)?
         lazy var film = PassedThroughFilm(
             sound: sound,
             soundLeavesByHDMI: { [unowned self] in onHDMI },
             picture: { [unowned self] in reading },
-            order: { [unowned self] in orders.append($0) })
+            order: { [unowned self] in orders.append($0) },
+            beforeFromRest: { [unowned self] in beforeFromRest })
 
     }
 
@@ -335,19 +338,38 @@ struct PassedThroughFilmTests {
         engine.passedThroughFilm = nil
     }
 
-    @Test("A stream opened again under a moving picture puts the picture on its clock and runs the track from it")
-    func backUnderAMovingPicture() async throws {
-        let rig = try await Self.playing()
-        rig.film.pictureMoved(Self.at(10, host: 100), road: "the test")
-        rig.film.outputLeft()
-        try await waitFor { rig.sound.words.last == "close" }
-        rig.film.outputBack()
+    @Test("An open from rest waits for what must come first (the engine's mode written again); one that goes on never waits")
+    func anOpenFromRestWaitsForTheFreshStart() async throws {
+        let rig = Rig()
+        var release: CheckedContinuation<Void, Never>?
+        rig.beforeFromRest = { await withCheckedContinuation { release = $0 } }
+        rig.film.load(Self.track(), asked: Self.asked)
+        try await waitFor { release != nil }
+        #expect(rig.sound.words.isEmpty, "the stream was asked before the fresh start")
+        #expect(!rig.film.playAsked())
+        release?.resume()
         try await waitFor { rig.sound.opensWaiting == 1 }
-        rig.reading = Self.at(20, host: 110)
         rig.sound.answer(Self.sends)
         rig.sound.tell(.openingOver)
-        try await waitFor { rig.orders == [.followSoundClock] }
-        #expect(rig.sound.words.suffix(2) == ["open", "run 20.0@110.0"])
+        try await waitFor { rig.orders == [.play] }
+
+        rig.film.nextTitle()
+        rig.film.load(Self.track(), asked: Self.asked)
+        #expect(rig.sound.words.filter { $0 == "open" }.count == 2, "the stream that goes on waited")
+    }
+
+    @Test("A title closed while its fresh start runs opens nothing")
+    func closedDuringTheFreshStartOpensNothing() async throws {
+        let rig = Rig()
+        var release: CheckedContinuation<Void, Never>?
+        rig.beforeFromRest = { await withCheckedContinuation { release = $0 } }
+        rig.film.load(Self.track(), asked: Self.asked)
+        try await waitFor { release != nil }
+        rig.film.close()
+        release?.resume()
+        try await Task.yield()
+        try await Task.yield()
+        #expect(!rig.sound.words.contains("open"), "\(rig.sound.words)")
     }
 
     @Test("A lip-sync change while the track runs takes effect at once: the run is said again from the picture now")
@@ -377,7 +399,7 @@ struct PassedThroughFilmTests {
         #expect(playing.orders == [.decode(.streamFailed("gone"))])
     }
 
-    @Test("The output left (the app off the front, an interruption) ends the stream; back, it opens again from rest and a play waits")
+    @Test("The output left (the app off the front, an interruption) ends the stream; back, the title is reloaded at its place, once, never opened again on its own, and a play waits")
     func outputLeftAndBack() async throws {
         let rig = try await Self.playing()
         rig.film.pictureMoved(Self.at(10, host: 100), road: "the test")
@@ -389,11 +411,11 @@ struct PassedThroughFilmTests {
         #expect(rig.sound.words == ["open", "run 10.0@100.0", "close"])
 
         rig.film.outputBack()
-        try await waitFor { rig.sound.opensWaiting == 1 }
-        rig.sound.answer(Self.sends)
-        rig.sound.tell(.openingOver)
-        try await waitFor { rig.orders == [.play] }
-        #expect(rig.sound.words == ["open", "run 10.0@100.0", "close", "open"])
+        rig.film.outputBack()
+        #expect(rig.orders == [.passThroughAgain])
+        #expect(!rig.film.playAsked(), "a play before the reload lands waits")
+        try await Task.yield()
+        #expect(rig.sound.words == ["open", "run 10.0@100.0", "close"], "the stream opened on its own, from rest")
     }
 
     @Test("Back from away with the sound off HDMI, the title goes to decoded sound")

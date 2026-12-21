@@ -953,7 +953,9 @@ final class DisplayCriteriaController {
     /// written again (`SET`) and their switch waited for, so the HDMI link is set up for this load.
     func writeAgainFromDefault(isCurrent: () -> Bool) async {
         #if os(tvOS)
-        guard holdsCarriedCriteria, let again = lastWrite, let window = resolveWindow() else { return }
+        guard holdsCarriedCriteria, lastWrite != nil else { return }
+        await waitForTheDisplay(isCurrent: isCurrent)
+        guard isCurrent(), holdsCarriedCriteria, let again = lastWrite, let window = resolveWindow() else { return }
         let manager = window.avDisplayManager
         observation.arm()
         let before = observation.snapshot()
@@ -983,6 +985,29 @@ final class DisplayCriteriaController {
         }
         #endif
     }
+
+    /// While the display is away (the HDMI link gone and back: `AVPlayer.eligibleForHDRPlayback` reads
+    /// false for a while, and a mode written then is refused), waits until it is back before HDR criteria
+    /// are written, up to `displayAwayMs`; past that it says so and the write goes ahead. Nothing to wait
+    /// for with SDR criteria or none.
+    func waitForTheDisplay(isCurrent: () -> Bool) async {
+        #if os(tvOS)
+        guard let again = lastWrite, again.format != .sdr, !AVPlayer.eligibleForHDRPlayback else { return }
+        let entry = DispatchTime.now()
+        while !AVPlayer.eligibleForHDRPlayback {
+            guard !Self.isBudgetSpent(elapsedMs: Self.elapsedMs(since: entry), budgetMs: Self.displayAwayMs) else {
+                EngineLog.emit("[DisplayCriteria] the display is still away after \(Self.displayAwayMs) ms: the mode is written anyway",
+                               category: .engine)
+                return
+            }
+            guard await Self.gateTick(milliseconds: 100, isCurrent: isCurrent) else { return }
+        }
+        EngineLog.emit("[DisplayCriteria] the display is back after \(Self.elapsedMs(since: entry)) ms", category: .engine)
+        #endif
+    }
+
+    /// How long a mode written again waits for a display that is away.
+    static let displayAwayMs = 10_000
 
     /// How long a fresh start waits for the panel's switch to its default mode to begin, and to be over.
     static let defaultModeStartMs = 1_500

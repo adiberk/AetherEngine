@@ -2022,12 +2022,6 @@ final class NativeAVPlayerHost {
         return true
     }
 
-    /// A stream opened again under a picture already moving: the picture follows its clock from now.
-    func followSoundClock() {
-        let clock = passedThroughFilm?.pictureClock
-        if avPlayer.sourceClock !== clock { avPlayer.sourceClock = clock }
-    }
-
     /// The picture's timebase now, for a passed-through film.
     func pictureReading() -> PictureReading? {
         pictureWatch.reading(soundClock: avPlayer.sourceClock)
