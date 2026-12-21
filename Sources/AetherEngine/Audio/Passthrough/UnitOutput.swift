@@ -26,7 +26,13 @@ protocol StartingUnit {
 ///
 /// It starts timed by the route's output device, not Apple's time-sync clock: started, stopped about
 /// 60 ms in, its undocumented clock device set, started again (`start(_:timedBy:wait:clockStarts:)`),
-/// the first run playing zeros outside the stream's clock. With the session in its default mode (the
+/// the first run playing zeros outside the stream's clock. `start()` holds the output's lock through
+/// that run, about 60 ms, so a unit is never stopped and disposed halfway through its start; `enqueue`
+/// and `stop` take the same lock and would wait that long. The stream never makes them wait: it calls
+/// every one of the three on its own queue, `start()` only once its first look has handed the first
+/// lead, so the lead is in the ring before the unit starts, nothing is handed while it starts (no
+/// `full`, no wait, no late piece: the ring's clock starts at frame 0 with the second start), and what
+/// waits the 60 ms is the stream's queue itself, the open's turn with it. With the session in its default mode (the
 /// carrier's ask, `Carrier.runsInDefaultMode`), that is what locked TrueHD on eight channels on a
 /// Samsung HW-Q990F at the first play after a restart (upstream issue 1302, 2026-12-20).
 ///
