@@ -39,7 +39,7 @@ enum PassthroughClip {
     /// The silence the verdict gives the clip's track, from its parameters.
     static func silence(_ name: String, as format: PassthroughFormat) throws -> SilentFrames.Silence {
         let track = try track(url(name))
-        guard let silence = SilentFrames.silence(for: format, sampleRate: Int(track.sampleRate), channels: Int(track.channels)) else {
+        guard let silence = SilentFrames.silence(for: format, sampleRate: Int(track.sampleRate), channels: Int(track.channels), on: format.shapes[0]) else {
             throw CocoaError(.fileReadCorruptFile)
         }
         return silence

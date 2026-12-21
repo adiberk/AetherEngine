@@ -3,7 +3,7 @@ import Foundation
 /// A compressed audio format the engine can send to an HDMI receiver untouched (`AudioPassthrough`).
 ///
 /// tvOS passes no bitstream through itself, so the track is packed as IEC 61937 data bursts and
-/// played as plain 16-bit PCM at 192 kHz, two channels (eight for TrueHD); a receiver that recognises
+/// played as plain 16-bit PCM at 192 kHz, two channels or eight (`AudioPassthrough.carrier(for:)`); a receiver that recognises
 /// the bursts decodes them itself. 192 kHz is the one carrier rate for every format here: the output keeps the first rate it
 /// was given for as long as it runs (a change of rate leaves the bursts as static on the receivers
 /// measured), so it is held from before the first sound until the stream closes (`CarrierHold`).

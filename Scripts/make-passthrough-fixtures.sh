@@ -11,7 +11,8 @@
 #   passthrough-dts.mka      DTS core 5.1, type IV at 192 kHz (-dtshd_rate 192000)
 #   passthrough-dtshd.mka    the same core with a 2,000-byte DTS-HD extension substream after each
 #                            frame (a header and zeros: synthetic, FFmpeg can't encode DTS-HD), so
-#                            each burst carries the whole HD frame
+#                            each burst carries the whole HD frame; packed at -dtshd_rate 192000
+#                            (two channels) and 768000 (eight: passthrough-dtshd@768000)
 #   passthrough-truehd.mka   TrueHD 5.1, MAT at the standard spacing
 #
 # Usage: ./Scripts/make-passthrough-fixtures.sh   (needs ffmpeg and python3: brew install ffmpeg)
@@ -51,5 +52,8 @@ for name in ac3 eac3 dts dtshd truehd; do
   ff -i "$CLIPS/passthrough-$name.mka" -c:a copy -f spdif ${rate[@]+"${rate[@]}"} "$WORK/$name.spdif"
   echo "$(shasum -a 256 "$WORK/$name.spdif" | cut -d' ' -f1) $(stat -f%z "$WORK/$name.spdif") passthrough-$name" >> "$CLIPS/spdif.sha256"
 done
+# DTS-HD on eight channels: the same clip at the rate that fills eight channels at 192 kHz.
+ff -i "$CLIPS/passthrough-dtshd.mka" -c:a copy -f spdif -dtshd_rate 768000 "$WORK/dtshd-768000.spdif"
+echo "$(shasum -a 256 "$WORK/dtshd-768000.spdif" | cut -d' ' -f1) $(stat -f%z "$WORK/dtshd-768000.spdif") passthrough-dtshd@768000" >> "$CLIPS/spdif.sha256"
 ls -l "$CLIPS"
 cat "$CLIPS/spdif.sha256"

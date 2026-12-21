@@ -53,14 +53,30 @@ final class StreamVerdictTests: XCTestCase {
         XCTAssertEqual(all.trackVerdict(for: track(AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_EXPRESS)), .decodes(.notThisStream(.dtsHD)))
     }
 
-    /// The verdict's format picks its carrier: TrueHD its standard eight channels, played through the
-    /// output unit; every other format two, through the renderer.
-    func testTrueHDRidesEightChannelsAndEveryOtherFormatTwo() {
-        XCTAssertEqual(PassthroughFormat.trueHD.carrier, .eightChannel)
-        XCTAssertEqual(PassthroughFormat.trueHD.carrier.output, .outputUnit)
-        for format in [PassthroughFormat.dolbyDigital, .dolbyDigitalPlus, .dts, .dtsHD] {
-            XCTAssertEqual(format.carrier, .twoChannel, format.rawValue)
-            XCTAssertEqual(format.carrier.output, .renderer, format.rawValue)
+    /// The shape a format's bursts ride is the host's where the format has two (DTS-HD): eight where it
+    /// asks, two where it doesn't; TrueHD rides eight whatever it asks; every other format two, an ask of
+    /// eight for it ignored. The verdict's silence carries the shape, so the stream opens on it; an ask of
+    /// eight for a format not confirmed sends nothing.
+    func testTheShapeIsTheHostsWhereTheFormatHasTwo() {
+        let two = AudioPassthrough(formats: Set(PassthroughFormat.allCases))
+        let eight = AudioPassthrough(formats: Set(PassthroughFormat.allCases), onEightChannels: Set(PassthroughFormat.allCases))
+        XCTAssertEqual(two.carrier(for: .dtsHD), .twoChannel)
+        XCTAssertEqual(eight.carrier(for: .dtsHD), .eightChannel)
+        for asked in [two, eight] {
+            XCTAssertEqual(asked.carrier(for: .trueHD), .eightChannel)
+            for format in [PassthroughFormat.dolbyDigital, .dolbyDigitalPlus, .dts] {
+                XCTAssertEqual(asked.carrier(for: format), .twoChannel, format.rawValue)
+            }
         }
+        XCTAssertEqual(Carrier.eightChannel.output, .outputUnit)
+        XCTAssertEqual(Carrier.twoChannel.output, .renderer)
+        guard case .sends(.dtsHD, let onEight) = eight.trackVerdict(for: track(AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA_X)),
+              case .sends(.dtsHD, let onTwo) = two.trackVerdict(for: track(AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA_X)) else {
+            return XCTFail("not sent")
+        }
+        XCTAssertEqual(onEight.carrier, .eightChannel)
+        XCTAssertEqual(onTwo.carrier, .twoChannel)
+        XCTAssertEqual(AudioPassthrough(formats: [.dts], onEightChannels: [.dtsHD]).trackVerdict(for: track(AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA)),
+                       .decodes(.notConfirmed(.dtsHD)))
     }
 }

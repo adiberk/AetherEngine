@@ -43,7 +43,7 @@ final class SilentFramesTests: XCTestCase {
         let types: [PassthroughFormat: UInt8] = [.dolbyDigital: 1, .dolbyDigitalPlus: 21, .dts: 17]
         for (format, layout) in Self.filed where format != .trueHD {
             let frame = SilentFrames.frame(format, layout)
-            var packer = IEC61937Packer(format: format)
+            var packer = IEC61937Packer(format: format, carrier: format.shapes[0])
             let bursts = frame.withUnsafeBytes { packer.pack($0).bursts }
             XCTAssertEqual(bursts.count, 1, "\(format) \(layout): one frame, one burst")
             guard let burst = bursts.first else { continue }
@@ -77,14 +77,14 @@ final class SilentFramesTests: XCTestCase {
             XCTAssertEqual(silence.frame, SilentFrames.frame(format, .surround51), clip)
         }
         for format in [PassthroughFormat.dolbyDigital, .dolbyDigitalPlus, .trueHD] {
-            XCTAssertEqual(SilentFrames.silence(for: format, sampleRate: 48_000, channels: 2)?.frame, SilentFrames.frame(format, .stereo))
+            XCTAssertEqual(SilentFrames.silence(for: format, sampleRate: 48_000, channels: 2, on: .twoChannel)?.frame, SilentFrames.frame(format, .stereo))
             for channels in [1, 3, 8] {
-                XCTAssertEqual(SilentFrames.silence(for: format, sampleRate: 48_000, channels: channels)?.frame,
+                XCTAssertEqual(SilentFrames.silence(for: format, sampleRate: 48_000, channels: channels, on: .twoChannel)?.frame,
                                SilentFrames.frame(format, .surround51), "\(format), \(channels) channels")
             }
         }
-        XCTAssertEqual(SilentFrames.silence(for: .dts, sampleRate: 48_000, channels: 2)?.layout, .surround51, "the one DTS frame")
-        XCTAssertEqual(SilentFrames.silence(for: .dtsHD, sampleRate: 48_000, channels: 8)?.frame, SilentFrames.dts51, "the core's silence")
+        XCTAssertEqual(SilentFrames.silence(for: .dts, sampleRate: 48_000, channels: 2, on: .twoChannel)?.layout, .surround51, "the one DTS frame")
+        XCTAssertEqual(SilentFrames.silence(for: .dtsHD, sampleRate: 48_000, channels: 8, on: .twoChannel)?.frame, SilentFrames.dts51, "the core's silence")
     }
 
     /// A track at a rate there is no frame of gets no silence: silence at another rate was never heard,
@@ -93,13 +93,13 @@ final class SilentFramesTests: XCTestCase {
     /// DTS track at a rate that doesn't pack never reaches the silence: the verdict asks `packs` first).
     func testATrackAtARateThereIsNoFrameOfGetsNoSilence() {
         for format in PassthroughFormat.allCases {
-            XCTAssertNotNil(SilentFrames.silence(for: format, sampleRate: 48_000, channels: 6), "\(format) at 48 kHz")
+            XCTAssertNotNil(SilentFrames.silence(for: format, sampleRate: 48_000, channels: 6, on: .twoChannel), "\(format) at 48 kHz")
         }
-        XCTAssertNil(SilentFrames.silence(for: .dolbyDigital, sampleRate: 44_100, channels: 6))
-        XCTAssertNil(SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 24_000, channels: 6))
-        XCTAssertNil(SilentFrames.silence(for: .trueHD, sampleRate: 96_000, channels: 6))
-        XCTAssertNil(SilentFrames.silence(for: .trueHD, sampleRate: 44_100, channels: 6))
-        XCTAssertEqual(SilentFrames.silence(for: .dts, sampleRate: 96_000, channels: 6)?.frame, SilentFrames.dts51)
-        XCTAssertEqual(SilentFrames.silence(for: .dtsHD, sampleRate: 96_000, channels: 6)?.frame, SilentFrames.dts51)
+        XCTAssertNil(SilentFrames.silence(for: .dolbyDigital, sampleRate: 44_100, channels: 6, on: .twoChannel))
+        XCTAssertNil(SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 24_000, channels: 6, on: .twoChannel))
+        XCTAssertNil(SilentFrames.silence(for: .trueHD, sampleRate: 96_000, channels: 6, on: .eightChannel))
+        XCTAssertNil(SilentFrames.silence(for: .trueHD, sampleRate: 44_100, channels: 6, on: .eightChannel))
+        XCTAssertEqual(SilentFrames.silence(for: .dts, sampleRate: 96_000, channels: 6, on: .twoChannel)?.frame, SilentFrames.dts51)
+        XCTAssertEqual(SilentFrames.silence(for: .dtsHD, sampleRate: 96_000, channels: 6, on: .twoChannel)?.frame, SilentFrames.dts51)
     }
 }

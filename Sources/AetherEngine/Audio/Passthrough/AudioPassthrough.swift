@@ -17,8 +17,9 @@ public enum AudioPassthroughRefusal: Sendable, Equatable {
     case outputWrapsInDolbyMAT
     /// The output gave another rate or another channel count than the carrier needs.
     case outputRefused(sampleRate: Int, channels: Int)
-    /// The route offers fewer channels than the carrier needs (TrueHD's eight): nothing was asked past
-    /// what it offers.
+    /// The route offers fewer channels than the carrier needs (eight: TrueHD's, or DTS-HD's where the
+    /// host asked it): nothing was asked past what it offers, and the track decodes rather than move to
+    /// two channels the host didn't ask for.
     case notEnoughChannels(available: Int)
     /// The system's audio service was reset while the eight-channel carrier was held or just after it
     /// was asked: that carrier is not asked again until the app starts again.
@@ -34,18 +35,33 @@ public enum AudioPassthroughRefusal: Sendable, Equatable {
     case notNormalSpeed
 }
 
-/// `LoadOptions.audioPassthrough`: the formats the host has confirmed its receiver decodes. A track
-/// in one of them is sent as IEC 61937 bursts on a 192 kHz carrier of its format's shape (two channels,
-/// eight for TrueHD: `PassthroughFormat.carrier`), on the native and the software path alike, and every
-/// other track plays as it would without this. Nothing an app can read
+/// `LoadOptions.audioPassthrough`: the formats the host has confirmed its receiver decodes, and those it
+/// wants on eight channels. A track in one of them is sent as IEC 61937 bursts on a 192 kHz carrier of
+/// the shape its format takes (`carrier(for:)`: TrueHD eight channels, DTS-HD two or eight as the host
+/// asks, every other format two), on the native and the software path alike, and every other track
+/// plays as it would without this. Nothing an app can read
 /// says whether the receiver decodes the bursts (the session looks the same when it plays static), so
 /// the set is the host's: the person's own answer.
 public struct AudioPassthrough: Sendable, Equatable {
     /// The formats that go out as bursts.
     public var formats: Set<PassthroughFormat>
+    /// The formats the host wants on the eight-channel carrier, honoured only for a format that can take
+    /// it beside two (`PassthroughFormat.shapes`: DTS-HD); TrueHD rides eight whatever this says, every
+    /// other format two. A receiver may take DTS-HD on one shape and not the other (upstream reports
+    /// eight-channel DTS-HD locking on a Samsung and two-channel on Denons, eight as noise on the
+    /// Denons), so it is the host's, the person's own answer, as `formats` is.
+    public var onEightChannels: Set<PassthroughFormat>
 
-    public init(formats: Set<PassthroughFormat>) {
+    public init(formats: Set<PassthroughFormat>, onEightChannels: Set<PassthroughFormat> = []) {
         self.formats = formats
+        self.onEightChannels = onEightChannels
+    }
+
+    /// The carrier `format`'s bursts ride: eight channels where the host asks them and the format can
+    /// take them, else the format's own shape. The one place a format's shape is picked.
+    func carrier(for format: PassthroughFormat) -> Carrier {
+        let shapes = format.shapes
+        return onEightChannels.contains(format) && shapes.contains(.eightChannel) ? .eightChannel : shapes[0]
     }
 }
 
@@ -87,7 +103,8 @@ extension AudioPassthrough {
         guard let format = PassthroughFormat.of(codecID: track.codecID, profile: track.profile) else { return .notAFormat }
         guard formats.contains(format) else { return .decodes(.notConfirmed(format)) }
         guard format.packs(sampleRate: track.sampleRate, profile: track.profile) else { return .decodes(.notThisStream(format)) }
-        guard let silence = SilentFrames.silence(for: format, sampleRate: Int(track.sampleRate), channels: Int(track.channels)) else {
+        guard let silence = SilentFrames.silence(for: format, sampleRate: Int(track.sampleRate), channels: Int(track.channels),
+                                                 on: carrier(for: format)) else {
             return .decodes(.notThisStream(format))
         }
         return .sends(format, silence)
@@ -95,10 +112,18 @@ extension AudioPassthrough {
 }
 
 extension PassthroughFormat {
-    /// The carrier shape this format's bursts ride: TrueHD its standard one, eight channels, since on two
-    /// it reached no receiver (the owner's soundbar never decoded it in seven layouts, 2026-12-16, and
-    /// upstream's author calls silence there expected); every other format two channels, as heard.
-    var carrier: Carrier { self == .trueHD ? .eightChannel : .twoChannel }
+    /// The carrier shapes this format's bursts can ride, its own first: TrueHD eight channels alone, its
+    /// standard carrier, since on two it reached no receiver (the owner's soundbar never decoded it in
+    /// seven layouts, 2026-12-16, and upstream's author calls silence there expected); DTS-HD two, as it
+    /// goes today, or eight, high-bitrate audio as on real HDMI, where every frame goes whole (FFmpeg's
+    /// `spdif` muxer at `-dtshd_rate 768000`); every other format two channels, as heard.
+    var shapes: [Carrier] {
+        switch self {
+        case .trueHD: return [.eightChannel]
+        case .dtsHD: return [.twoChannel, .eightChannel]
+        case .dolbyDigital, .dolbyDigitalPlus, .dts: return [.twoChannel]
+        }
+    }
 }
 
 /// How FFmpeg's streams map onto the formats.

@@ -43,8 +43,8 @@ extension AetherEngine {
     /// two clears it is not known, so both. A title not passed through, or whose stream goes on (the next
     /// episode, a seek, a pause), changes nothing.
     func startFreshForTheReceiver(_ session: HLSVideoEngine, generation: UInt64) async throws {
-        guard let track = session.passedThroughTrack,
-              passedThroughFilm?.opensFromRest(track) ?? CarrierHold.shared.leavesByHDMI else { return }
+        guard let track = session.passedThroughTrack, let asked = loadedOptions.audioPassthrough,
+              passedThroughFilm?.opensFromRest(track, asked: asked) ?? CarrierHold.shared.leavesByHDMI else { return }
         if let write = modeToWriteAgain() {
             await write()
             try checkLoadCurrent(generation)

@@ -7,7 +7,7 @@ import CoreMedia
 /// on a real duration; the feed looks only when the test says (`feed(_:)`: the stream's start, then a
 /// tick of its feed, as its timer would make one).
 final class ReceiverStreamTests: XCTestCase {
-    private static let silence = SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 48_000, channels: 6)!
+    private static let silence = SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 48_000, channels: 6, on: .twoChannel)!
     private static let lead = Carrier.frames(ReceiverStream.lead)
     private static let period = Int64(6144)
 

@@ -2,8 +2,9 @@ import Foundation
 import CoreMedia
 
 /// A shape of the carrier the bursts ride on: 16-bit PCM of `channels` channels at 192 kHz, the shape
-/// the output is held at while the receiver's stream is open (`CarrierHold`). Each format rides one
-/// shape (`PassthroughFormat.carrier`); a stream keeps its shape for its whole life.
+/// the output is held at while the receiver's stream is open (`CarrierHold`). A track rides the shape
+/// its format takes (`PassthroughFormat.shapes`, picked in `AudioPassthrough.carrier(for:)`); a stream
+/// keeps its shape for its whole life.
 ///
 /// Every shape runs at the one rate (`rate`): a change of rate under a receiver locked on to bursts was
 /// heard to leave it in static for good (HomeTV's `docs/notes/sound-passthrough-2026-12.md`, "The
@@ -23,14 +24,15 @@ struct Carrier: Equatable, Sendable {
         case outputUnit
     }
 
-    /// Two channels: every format but TrueHD (`PassthroughFormat.carrier`), as heard decoding on the
+    /// Two channels: every format but TrueHD, DTS-HD unless the host asks eight, as heard decoding on the
     /// owner's soundbar. Its asks are the ones heard there, unchanged.
     static let twoChannel = Carrier(channels: 2, multichannelContent: false, readsMaximumFirst: false, clearsChannelPreference: false,
                                     asksAgainWhileHeld: true, atmosBeforeRate: true,
                                     grantedChannels: 0...2, barredAfterAudioServerReset: false, runsInDefaultMode: false,
                                     output: .renderer)
-    /// Eight channels: TrueHD's standard carrier, one MAT frame every 20 ms. Upstream's way, never heard
-    /// here (HomeTV's `docs/plans/truehd-eight-channel.md`).
+    /// Eight channels: TrueHD's standard carrier (one MAT frame every 20 ms), and DTS-HD's where the host
+    /// asks it (each frame whole at FFmpeg's `dtshd_rate` 768000). Upstream's way, never heard here
+    /// (HomeTV's `docs/plans/truehd-eight-channel.md`).
     static let eightChannel = Carrier(channels: 8, multichannelContent: true, readsMaximumFirst: true, clearsChannelPreference: true,
                                       asksAgainWhileHeld: false, atmosBeforeRate: false,
                                       grantedChannels: 8...8, barredAfterAudioServerReset: true, runsInDefaultMode: true,

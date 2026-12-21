@@ -34,7 +34,7 @@ struct BurstLine {
         var dry = false
     }
 
-    /// The carrier the line's words are laid for: its format's (`PassthroughFormat.carrier`), the same
+    /// The carrier the line's words are laid for: its silence's (`SilentFrames.Silence.carrier`), the same
     /// for every track it goes on into.
     let carrier: Carrier
 
@@ -50,7 +50,7 @@ struct BurstLine {
     /// A stream of `source`'s track that opens with `silence` for at least `opening` seconds
     /// (`OpeningSilence`).
     init(silence: SilentFrames.Silence, source: any TrackSource, opening: TimeInterval) {
-        carrier = silence.format.carrier
+        carrier = silence.carrier
         trackMayStart = Carrier.frames(opening)
         laying = Self.laying(silence, at: 0)
         reader = TrackReader(source)
@@ -86,7 +86,7 @@ struct BurstLine {
     /// Another track, whose silence differs (another format or layout): its silence from the next
     /// piece, held, its track read from `source` and playing no sooner than `opening` seconds from there.
     mutating func change(to silence: SilentFrames.Silence, source: any TrackSource, opening: TimeInterval) {
-        precondition(silence.format.carrier == carrier, "a line never changes its carrier: a stream of another shape opens from rest")
+        precondition(silence.carrier == carrier, "a line never changes its carrier: a stream of another shape opens from rest")
         laying = Self.laying(silence, at: position)
         anchor = nil
         reader.read(from: source)

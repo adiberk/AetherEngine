@@ -6,7 +6,7 @@ import XCTest
 /// read back with that one fault. A pause burst is a fault anywhere, the stream's start included.
 final class BurstReaderTests: XCTestCase {
     private static let burst: Data = {
-        var packer = IEC61937Packer(format: .dolbyDigitalPlus)
+        var packer = IEC61937Packer(format: .dolbyDigitalPlus, carrier: .twoChannel)
         return SilentFrames.dolbyDigitalPlus51.withUnsafeBytes { packer.pack($0).bursts[0] }
     }()
     /// A pause burst (IEC 61937-1's data type 3: its length 32 bits, a gap of 0) at a period of four

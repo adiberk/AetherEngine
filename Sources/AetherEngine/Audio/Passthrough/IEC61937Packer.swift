@@ -21,13 +21,14 @@
 
 import Foundation
 
-/// Packs one compressed track (`PassthroughFormat`) into IEC 61937 data bursts, as FFmpeg's `spdif`
-/// muxer packs them (IEC 61937-1 for the burst, -3 for AC-3 and E-AC-3, -5 for DTS type IV, -9 for MAT),
-/// which the engine's FFmpeg build does not include; checked byte for byte against it. Dolby Digital,
-/// Plus and DTS are timed for the two-channel carrier (`Carrier.twoChannel`), the only one they ride;
-/// a TrueHD burst is a MAT frame, laid on the eight-channel carrier unit by unit (`TrueHDUnitLaying`,
-/// through `MATFramer` and `matBurst`), so the stream never packs TrueHD here. Dolby Digital is the one departure: its burst stands in
-/// a period four times the standard's, which FFmpeg's muxer has no option for.
+/// Packs one compressed track of a whole-burst format into IEC 61937 data bursts, as FFmpeg's `spdif`
+/// muxer packs them (IEC 61937-1 for the burst, -3 for AC-3 and E-AC-3, -5 for DTS type IV), which the
+/// engine's FFmpeg build does not include; checked byte for byte against it. Dolby Digital, Plus and
+/// DTS ride the two-channel carrier; DTS-HD two or eight, its period scaled to its `carrier`. TrueHD is
+/// never packed here: its MAT frames (IEC 61937-9) are laid on the eight-channel carrier unit by unit
+/// (`TrueHDUnitLaying`, through `MATFramer` and `matBurst`, the one TrueHD piece here). Dolby Digital is
+/// the one departure: its burst stands in a period four times the standard's, which FFmpeg's muxer has
+/// no option for.
 ///
 /// A burst is the preamble (Pa, Pb, the data type, the payload's length), the payload as 16-bit
 /// words, and zeros up to the burst's repetition period, every word little-endian as the carrier's
@@ -38,19 +39,22 @@ struct IEC61937Packer {
     static let preambleBytes = 8
 
     let format: PassthroughFormat
+    /// The carrier the bursts ride: a DTS-HD burst's period is its frame's time at the carrier's rate in
+    /// two-channel frames (FFmpeg's `dtshd_rate`), four times as many on eight channels.
+    let carrier: Carrier
 
     // E-AC-3: frames gathered until the burst holds six audio blocks.
     private var eac3Held = Data()
     private var eac3Count = 0
-    private var mat = MATFramer()
 
-    init(format: PassthroughFormat) {
+    init(format: PassthroughFormat, carrier: Carrier) {
         self.format = format
+        self.carrier = carrier
     }
 
     /// What a packet gave: the bursts it completed (none while one is still gathering), and whether
-    /// the packer took it at all. A packet it didn't take (TrueHD before its first major sync, a DTS
-    /// frame with no core it reads) plays no part in the bursts, so its time must not place them.
+    /// the packer took it at all. A packet it didn't take (a DTS frame with no core it reads) plays no
+    /// part in the bursts, so its time must not place them.
     struct Packed {
         var bursts: [Data]
         var took: Bool
@@ -68,8 +72,7 @@ struct IEC61937Packer {
             let burst = packDTS(packet, whole: format == .dtsHD)
             return Packed(bursts: burst.map { [$0] } ?? [], took: burst != nil)
         case .trueHD:
-            let bursts = mat.frames(from: packet).map(Self.matBurst)
-            return Packed(bursts: bursts, took: mat.isLaying)
+            preconditionFailure("TrueHD is laid unit by unit (TrueHDUnitLaying), never packed whole")
         }
     }
 
@@ -77,7 +80,6 @@ struct IEC61937Packer {
     mutating func reset() {
         eac3Held.removeAll(keepingCapacity: true)
         eac3Count = 0
-        mat.reset()
     }
 
     // MARK: - The burst
@@ -168,8 +170,11 @@ struct IEC61937Packer {
         let sampleRate = Self.dtsRates[Int(frame[8] >> 2) & 0x0F]
         guard sampleRate > 0 else { return nil }
         let samples = blocks << 5
-        guard (Carrier.rate * samples) % sampleRate == 0 else { return nil }
-        let periodFrames = Carrier.rate * samples / sampleRate
+        // The period in IEC 60958 frames (a channel pair's) at FFmpeg's `dtshd_rate`: the carrier's rate a
+        // pair, four pairs on eight channels (768,000), so the same time holds four times the bytes.
+        let rate = Carrier.rate * carrier.channels / 2
+        guard (rate * samples) % sampleRate == 0 else { return nil }
+        let periodFrames = rate * samples / sampleRate
         guard let subtype = [512: 0, 1024: 1, 2048: 2, 4096: 3, 8192: 4, 16384: 5][periodFrames] else { return nil }
         let period = periodFrames * Carrier.twoChannel.bytesPerFrame
 

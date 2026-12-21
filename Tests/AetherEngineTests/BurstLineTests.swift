@@ -34,7 +34,7 @@ final class BurstLineTests: XCTestCase {
                 var packet = source[k % source.count]
                 let number = UInt32(first + k).bigEndian
                 withUnsafeBytes(of: number) { packet.replaceSubrange((packet.count - 4)..<packet.count, with: $0) }
-                var packer = IEC61937Packer(format: format)
+                var packer = IEC61937Packer(format: format, carrier: format.shapes[0])
                 let burst = try XCTUnwrap(packet.withUnsafeBytes { packer.pack($0).bursts.first }, "packet \(k) packs alone")
                 let read = try XCTUnwrap(BurstReader(burst).bursts.first)
                 numbers[read.payload] = first + k
@@ -114,7 +114,7 @@ final class BurstLineTests: XCTestCase {
         let reader = BurstReader(stream.carrier)
         XCTAssertEqual(reader.faults, [], "the rules on the bytes", file: file, line: line)
         let silent = Set(silences.map { silence -> Data in
-            var packer = IEC61937Packer(format: silence.format)
+            var packer = IEC61937Packer(format: silence.format, carrier: silence.carrier)
             return BurstReader(silence.frame.withUnsafeBytes { packer.pack($0).bursts.first! }).bursts[0].payload
         })
         return reader.bursts.map { burst in
@@ -155,7 +155,7 @@ final class BurstLineTests: XCTestCase {
     func testEverySilentBurstFillsAtMostHalfItsPeriod() {
         for format in [PassthroughFormat.dolbyDigital, .dolbyDigitalPlus, .dts, .dtsHD] {
             for layout in [SilentFrames.Layout.stereo, .surround51] {
-                var packer = IEC61937Packer(format: format)
+                var packer = IEC61937Packer(format: format, carrier: format.shapes[0])
                 let burst = SilentFrames.frame(format, layout).withUnsafeBytes { packer.pack($0).bursts[0] }
                 let filled = IEC61937Packer.filledBytes(burst)
                 XCTAssertLessThanOrEqual(filled * 2, burst.count, "\(format) \(layout)")
@@ -171,7 +171,7 @@ final class BurstLineTests: XCTestCase {
         for (clip, format) in Self.formats {
             let track = try Track(clip, as: format, times: 6)
             let period = Int64(BurstReader(track.silence.frame.withUnsafeBytes { bytes -> Data in
-                var packer = IEC61937Packer(format: format)
+                var packer = IEC61937Packer(format: format, carrier: format.shapes[0])
                 return packer.pack(bytes).bursts[0]
             }).bursts[0].period)
             for into in [0, 37, period / 3, period - 5] {

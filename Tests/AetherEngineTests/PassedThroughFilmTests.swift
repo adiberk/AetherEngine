@@ -103,7 +103,7 @@ struct PassedThroughFilmTests {
     }
 
     static let asked = AudioPassthrough(formats: [.dolbyDigitalPlus])
-    static let silence = SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 48_000, channels: 2)!
+    static let silence = SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 48_000, channels: 2, on: .twoChannel)!
     static let sends = StreamVerdict.sends(.dolbyDigitalPlus, silence)
     static func track() -> PassedThroughTrack {
         PassedThroughTrack(track: PassthroughTrack(codecID: AV_CODEC_ID_EAC3, sampleRate: 48_000, profile: 0, channels: 2),

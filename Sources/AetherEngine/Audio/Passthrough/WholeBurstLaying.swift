@@ -18,13 +18,13 @@ struct WholeBurstLaying: BurstLaying {
     private let carrier: Carrier
 
     init(_ silence: SilentFrames.Silence) {
-        carrier = silence.format.carrier
-        var silencePacker = IEC61937Packer(format: silence.format)
+        carrier = silence.carrier
+        var silencePacker = IEC61937Packer(format: silence.format, carrier: silence.carrier)
         let burst = silence.frame.withUnsafeBytes { silencePacker.pack($0).bursts.first! }
         self.silence = burst
         let filled = IEC61937Packer.filledBytes(burst)
         silenceCore = carrier.frames(bytes: filled + carrier.bytesPerFrame - 1)
-        packer = IEC61937Packer(format: silence.format)
+        packer = IEC61937Packer(format: silence.format, carrier: silence.carrier)
     }
 
     private var silenceFrames: Int64 { carrier.frames(bytes: silence.count) }

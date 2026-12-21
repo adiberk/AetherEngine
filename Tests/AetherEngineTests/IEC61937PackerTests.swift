@@ -11,18 +11,26 @@ import AetherLibavcodec
 final class IEC61937PackerTests: XCTestCase {
 
     /// A committed clip and FFmpeg's packing of it, as its SHA-256 and size. Missing is a failure.
-    private func clip(_ name: String, file: StaticString = #filePath, line: UInt = #line) throws -> (source: URL, sha256: String, size: Int) {
+    /// `dtshdRate` names FFmpeg's packing at that `-dtshd_rate` (`name@rate` in spdif.sha256).
+    private func clip(_ name: String, dtshdRate: Int? = nil, file: StaticString = #filePath, line: UInt = #line) throws -> (source: URL, sha256: String, size: Int) {
         let source = PassthroughClip.url("\(name).mka")
         let sums = try String(contentsOf: PassthroughClip.url("spdif.sha256"), encoding: .utf8)
-        let entry = try XCTUnwrap(sums.split(separator: "\n").map { $0.split(separator: " ") }.first { $0.count == 3 && $0[2] == name },
-                                  "\(name) is missing from spdif.sha256", file: file, line: line)
+        let key = dtshdRate.map { "\(name)@\($0)" } ?? name
+        let entry = try XCTUnwrap(sums.split(separator: "\n").map { $0.split(separator: " ") }.first { $0.count == 3 && $0[2] == key },
+                                  "\(key) is missing from spdif.sha256", file: file, line: line)
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "\(name).mka is missing", file: file, line: line)
         return (source, String(entry[0]), try XCTUnwrap(Int(entry[1])))
     }
 
-    private static func pack(_ packets: [Data], as format: PassthroughFormat) -> [Data] {
-        var packer = IEC61937Packer(format: format)
+    private static func pack(_ packets: [Data], as format: PassthroughFormat, on carrier: Carrier? = nil) -> [Data] {
+        var packer = IEC61937Packer(format: format, carrier: carrier ?? format.shapes[0])
         return packets.flatMap { packet in packet.withUnsafeBytes { packer.pack($0).bursts } }
+    }
+
+    /// TrueHD as the stream lays it (`TrueHDUnitLaying`): MAT frames from `MATFramer`, each in its burst.
+    private static func layTrueHD(_ packets: [Data]) -> [Data] {
+        var framer = MATFramer()
+        return packets.flatMap { packet in packet.withUnsafeBytes { framer.frames(from: $0) }.map(IEC61937Packer.matBurst) }
     }
 
     private func assertIsFFmpegs(_ ours: Data, _ clip: (source: URL, sha256: String, size: Int), file: StaticString = #filePath, line: UInt = #line) {
@@ -68,9 +76,18 @@ final class IEC61937PackerTests: XCTestCase {
         assertIsFFmpegs(bursts.reduce(Data(), +), clip)
     }
 
+    /// DTS-HD on eight channels: FFmpeg's type IV burst at `-dtshd_rate 768000`, byte for byte, each frame
+    /// whole in a period four times the two-channel one, the same time on four times the room.
+    func testDTSHDOnEightChannelsIsFFmpegsTypeIVAt768000() throws {
+        let clip = try clip("passthrough-dtshd", dtshdRate: 768_000)
+        let bursts = Self.pack(try PassthroughClip.packets(clip.source), as: .dtsHD, on: .eightChannel)
+        XCTAssertEqual(bursts[0].count, 8192 * 4)
+        assertIsFFmpegs(bursts.reduce(Data(), +), clip)
+    }
+
     func testTrueHDIsPackedAsFFmpegPacksIt() throws {
         let clip = try clip("passthrough-truehd")
-        assertIsFFmpegs(Self.pack(try PassthroughClip.packets(clip.source), as: .trueHD).reduce(Data(), +), clip)
+        assertIsFFmpegs(Self.layTrueHD(try PassthroughClip.packets(clip.source)).reduce(Data(), +), clip)
     }
 
     /// Real films' tracks (never committed): every `.mka` in `AETHER_PASSTHROUGH_FILMS`, against
@@ -122,22 +139,20 @@ final class IEC61937PackerTests: XCTestCase {
             unit[unit.startIndex + 3] = UInt8(timing & 0xFF)
             return unit
         }
-        let steady = Self.pack(units, as: .trueHD).count
-        let after = Self.pack(jumped, as: .trueHD).count
+        let steady = Self.layTrueHD(units).count
+        let after = Self.layTrueHD(jumped).count
         XCTAssertLessThanOrEqual(abs(after - steady), 1, "no frames of padding for the jump (\(after) against \(steady))")
     }
 
-    func testTrueHDBeforeItsFirstMajorSyncIsNotTakenSoItsTimeNeverPlacesABurst() throws {
+    /// Units before the first major sync (a seek landing between two) are laid nowhere: from them on,
+    /// the framer lays exactly what it lays from the major sync on, so their time never places a burst.
+    func testTrueHDBeforeItsFirstMajorSyncIsLaidNowhere() throws {
         let clip = try clip("passthrough-truehd")
         let units = try PassthroughClip.packets(clip.source).flatMap(PassthroughClip.units)
         let firstSync = try XCTUnwrap(units.firstIndex { $0.count > 6 && $0[$0.startIndex + 4] == 0xF8 && $0[$0.startIndex + 5] == 0x72 })
         let nextSync = try XCTUnwrap(units[(firstSync + 1)...].firstIndex { $0.count > 6 && $0[$0.startIndex + 4] == 0xF8 && $0[$0.startIndex + 5] == 0x72 })
-        // A seek lands between two major syncs: the packer starts afresh, as `startSegment` does.
-        var packer = IEC61937Packer(format: .trueHD)
-        for unit in units[(firstSync + 1)..<nextSync] {
-            XCTAssertFalse(unit.withUnsafeBytes { packer.pack($0) }.took, "a unit before the major sync is dropped")
-        }
-        XCTAssertTrue(units[nextSync].withUnsafeBytes { packer.pack($0) }.took)
+        XCTAssertEqual(Self.layTrueHD(Array(units[(firstSync + 1)...])), Self.layTrueHD(Array(units[nextSync...])))
+        XCTAssertFalse(Self.layTrueHD(Array(units[nextSync...])).isEmpty)
     }
 
     // MARK: - Rules no fixture shows
@@ -169,7 +184,7 @@ final class IEC61937PackerTests: XCTestCase {
     /// 10 s, for 37 s; upstream issue 1302, its change 1339), and DTS:X tracks overflow on 16 to 57 % of
     /// their frames.
     func testAnOverflowingDTSHDFrameSendsItsCoreAloneAndTheNextFrameWhole() {
-        var packer = IEC61937Packer(format: .dtsHD)
+        var packer = IEC61937Packer(format: .dtsHD, carrier: .twoChannel)
         let big = Self.dtsFrame(coreSize: 1006, total: 9000)   // past the 8,192-byte burst
         let bursts = big.withUnsafeBytes { packer.pack($0) }.bursts
         XCTAssertEqual(bursts.count, 1)
@@ -181,8 +196,25 @@ final class IEC61937PackerTests: XCTestCase {
         XCTAssertEqual(Int(next[0][19]) << 8 | Int(next[0][18]), 4000, "the next frame that fits goes whole")
     }
 
+    /// A DTS:X-sized frame (12,112 bytes, the largest an upstream reporter counted on a real track) goes
+    /// whole on eight channels, where two send its core. The eight-channel room, a 32,768-byte period
+    /// less the preamble and the start code, holds DTS-HD's top rate (24.5 Mbit/s) at 512 samples a
+    /// frame: 32,667 bytes.
+    func testADTSXSizedFrameGoesWholeOnEightWhereTwoSendItsCore() {
+        func inner(_ burst: Data) -> Int { Int(burst[19]) << 8 | Int(burst[18]) }
+        var two = IEC61937Packer(format: .dtsHD, carrier: .twoChannel)
+        var eight = IEC61937Packer(format: .dtsHD, carrier: .eightChannel)
+        let dtsX = Self.dtsFrame(coreSize: 1006, total: 12_112)
+        XCTAssertEqual(inner(dtsX.withUnsafeBytes { two.pack($0) }.bursts[0]), 1006)
+        let whole = dtsX.withUnsafeBytes { eight.pack($0) }.bursts[0]
+        XCTAssertEqual(inner(whole), 12_112)
+        XCTAssertEqual(whole.count, 32_768)
+        let top = Self.dtsFrame(coreSize: 1006, total: 24_500_000 * 512 / 48_000 / 8)
+        XCTAssertEqual(inner(top.withUnsafeBytes { eight.pack($0) }.bursts[0]), 32_666)
+    }
+
     func testADTSFrameWithNoCoreItReadsIsNotTaken() {
-        var packer = IEC61937Packer(format: .dts)
+        var packer = IEC61937Packer(format: .dts, carrier: .twoChannel)
         // A DTS Express (substream only) frame, and a 14-bit core.
         for frame: [UInt8] in [[0x64, 0x58, 0x20, 0x25] + [UInt8](repeating: 0, count: 60), [0x1F, 0xFF, 0xE8, 0x00] + [UInt8](repeating: 0, count: 60)] {
             let packed = frame.withUnsafeBytes { packer.pack($0) }
@@ -192,7 +224,7 @@ final class IEC61937PackerTests: XCTestCase {
     }
 
     func testAnEAC3FrameOfOneBlockWaitsForFiveMore() {
-        var packer = IEC61937Packer(format: .dolbyDigitalPlus)
+        var packer = IEC61937Packer(format: .dolbyDigitalPlus, carrier: .twoChannel)
         var frame = [UInt8](repeating: 0, count: 64)
         frame[0...1] = [0x0B, 0x77]
         frame[4] = 0x00              // fscod 0, numblkscod 0: one block

@@ -24,6 +24,8 @@ enum SilentFrames {
     struct Silence: Equatable, Sendable {
         let format: PassthroughFormat
         let layout: Layout
+        /// The shape of the stream it fills (`AudioPassthrough.carrier(for:)`): a stream keeps it for life.
+        let carrier: Carrier
         /// One frame, sent again and again; for TrueHD the access units from one major sync to the
         /// next, sent round with their timing counted on (`SilentTrueHD`).
         let frame: Data
@@ -38,15 +40,16 @@ enum SilentFrames {
     /// none where the rate its bursts are timed by isn't `rate`. A DTS or DTS-HD track's bursts are timed
     /// by its core, which the parameters don't give: every such track that packs (48 or 96 kHz by its
     /// parameters, `PassthroughFormat.packs`, asked first: DTS 96/24 and DTS-HD at 96 kHz carry a 48 kHz
-    /// core) takes the 48 kHz core's silence, the one DTS frame there is, under its own format.
-    static func silence(for format: PassthroughFormat, sampleRate: Int, channels: Int) -> Silence? {
+    /// core) takes the 48 kHz core's silence, the one DTS frame there is, under its own format. On the
+    /// shape `carrier`, the track's.
+    static func silence(for format: PassthroughFormat, sampleRate: Int, channels: Int, on carrier: Carrier) -> Silence? {
         guard format.isDTS || sampleRate == rate else {
             EngineLog.emit("[Passthrough] no silent \(format.rawValue) frame at this track's rate (\(sampleRate)): only \(rate) Hz",
                            category: .session)
             return nil
         }
         let layout: Layout = channels == 2 && !format.isDTS ? .stereo : .surround51
-        return Silence(format: format, layout: layout, frame: frame(format, layout))
+        return Silence(format: format, layout: layout, carrier: carrier, frame: frame(format, layout))
     }
 
     static func frame(_ format: PassthroughFormat, _ layout: Layout) -> Data {

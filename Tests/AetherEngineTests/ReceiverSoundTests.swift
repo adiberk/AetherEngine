@@ -140,7 +140,7 @@ final class ReceiverSoundTests: XCTestCase {
     func testEveryOpenFromRestRunsTheResetAndACloseGivesTheCarrierBack() async {
         let sound = sound()
         let verdict = await open(sound, Self.dolbyPlus)
-        XCTAssertEqual(verdict, .sends(.dolbyDigitalPlus, SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 48_000, channels: 6)!))
+        XCTAssertEqual(verdict, .sends(.dolbyDigitalPlus, SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 48_000, channels: 6, on: .twoChannel)!))
         XCTAssertEqual(session.log.steps, ["reset", "carrier 192000 2 true", "output"], "the reset, then the carrier, then the stream")
         XCTAssertEqual(Self.seconds(sound.losesNothingFrom), OpeningSilence.fromCold)
         await close(sound)
@@ -245,7 +245,7 @@ final class ReceiverSoundTests: XCTestCase {
         let toTrueHD = Task { await sound.open(Self.trueHD, source: ClipSource(), asked: asked) { kept.hear($0) } }
         playOut(kept.outputs[0])
         let verdict = await toTrueHD.value
-        XCTAssertEqual(verdict, .sends(.trueHD, SilentFrames.silence(for: .trueHD, sampleRate: 48_000, channels: 6)!))
+        XCTAssertEqual(verdict, .sends(.trueHD, SilentFrames.silence(for: .trueHD, sampleRate: 48_000, channels: 6, on: .eightChannel)!))
         XCTAssertEqual(steps(from: "output stopped"), ["output stopped", Self.givenBack, "mode AVAudioSessionModeDefault",
                                                        "active multichannel true", "reset 8",
                                                        "active multichannel true", "channels 8", "channels 0", "carrier 192000 - true",
@@ -261,6 +261,48 @@ final class ReceiverSoundTests: XCTestCase {
                        "the default mode put back once the output unit has stopped, before the two-channel reset")
         XCTAssertEqual(reset.runs, 3)
         await close(sound)
+    }
+
+    /// DTS-HD on eight channels, where the host asks it: a DTS-HD title after a Dolby Digital Plus one ends
+    /// the stream and opens from rest behind the eight-channel reset, in the default mode, on an output
+    /// made for eight; back to Dolby Digital Plus the same way, the mode put back. The eight-channel
+    /// shape's every rule holds for it as for TrueHD.
+    func testDTSHDOnEightChannelsAndDolbyDigitalPlusEachOpenFromRest() async {
+        let sound = sound()
+        let kept = kept
+        let eight = AudioPassthrough(formats: Set(PassthroughFormat.allCases), onEightChannels: [.dtsHD])
+        _ = await sound.open(Self.dolbyPlus, source: ClipSource(), asked: eight) { kept.hear($0) }
+        sound.hold()
+        let toDTSHD = Task { await sound.open(Self.dtsHD, source: ClipSource(), asked: eight) { kept.hear($0) } }
+        playOut(kept.outputs[0])
+        let verdict = await toDTSHD.value
+        XCTAssertEqual(verdict, .sends(.dtsHD, SilentFrames.silence(for: .dtsHD, sampleRate: 48_000, channels: 6, on: .eightChannel)!))
+        XCTAssertEqual(steps(from: "output stopped"), ["output stopped", Self.givenBack, "mode AVAudioSessionModeDefault",
+                                                       "active multichannel true", "reset 8",
+                                                       "active multichannel true", "channels 8", "channels 0", "carrier 192000 - true",
+                                                       "output 8"])
+        guard kept.outputs.count == 2 else { return XCTFail("no output of its own: \(kept.outputs.count)") }
+        XCTAssertEqual(kept.outputs[1].shape, .eightChannel)
+        sound.hold()
+        let back = Task { await sound.open(Self.dolbyPlus, source: ClipSource(), asked: eight) { kept.hear($0) } }
+        playOut(kept.outputs[1])
+        _ = await back.value
+        XCTAssertEqual(Array(session.log.steps.suffix(6)), ["output stopped", Self.givenBack, "mode AVAudioSessionModeMoviePlayback",
+                                                            "reset", "carrier 192000 2 true", "output"])
+        await close(sound)
+    }
+
+    /// DTS-HD asked on eight channels where the route offers fewer decodes, and says why: the host chose
+    /// eight, and two in its place would be a guess. Asked on two, the same track is sent.
+    func testDTSHDOnEightChannelsTheRouteCannotTakeDecodes() async {
+        session.maximumOutputNumberOfChannels = 6
+        let kept = kept
+        let eight = AudioPassthrough(formats: Set(PassthroughFormat.allCases), onEightChannels: [.dtsHD])
+        let refused = await sound().open(Self.dtsHD, source: ClipSource(), asked: eight) { kept.hear($0) }
+        XCTAssertEqual(refused, .decodes(.notEnoughChannels(available: 6)))
+        XCTAssertTrue(kept.outputs.isEmpty)
+        let sent = await open(sound(), Self.dtsHD)
+        XCTAssertEqual(sent, .sends(.dtsHD, SilentFrames.silence(for: .dtsHD, sampleRate: 48_000, channels: 6, on: .twoChannel)!))
     }
 
     // MARK: - One word at a time
@@ -356,7 +398,7 @@ final class ReceiverSoundTests: XCTestCase {
             }
             await closing.value
             eventually("the second open answered") { answered.value != nil }
-            XCTAssertEqual(answered.value, .sends(.dolbyDigitalPlus, SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 48_000, channels: 6)!),
+            XCTAssertEqual(answered.value, .sends(.dolbyDigitalPlus, SilentFrames.silence(for: .dolbyDigitalPlus, sampleRate: 48_000, channels: 6, on: .twoChannel)!),
                            "close first: \(closeFirst)")
             XCTAssertEqual(reset.runs, 2, "close first: \(closeFirst): the second player's stream opens from rest")
             XCTAssertEqual(made.outputs.count, 2, "close first: \(closeFirst)")

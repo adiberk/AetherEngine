@@ -53,21 +53,6 @@ struct MATFramer {
     /// Bytes of a unit split across two packets.
     private var partial: [UInt8] = []
 
-    /// Whether units are being laid: from the first major sync after a reset.
-    var isLaying: Bool { samplesPerUnit != nil }
-
-    mutating func reset() {
-        frame = [UInt8](repeating: 0, count: Self.frameBytes)
-        filled = 0
-        code = 0
-        samplesPerUnit = nil
-        previousTiming = nil
-        previousSize = 0
-        debt = 0
-        nextFollows = false
-        partial.removeAll()
-    }
-
     /// The next unit laid follows the last one directly, whatever its own timing field says: where a
     /// track's units go on after units of another run (its silence, `SilentTrueHD`), so the join is
     /// laid as two units in a row and never read as padding or a jump.
@@ -75,7 +60,7 @@ struct MATFramer {
         nextFollows = true
     }
 
-    /// The frames `packet` completes. A packet holds one or more whole access units; after a reset
+    /// The frames `packet` completes. A packet holds one or more whole access units; from the start
     /// nothing is laid until a unit with a major sync, which says how long a unit is.
     mutating func frames(from packet: UnsafeRawBufferPointer) -> [Data] {
         partial.append(contentsOf: packet)

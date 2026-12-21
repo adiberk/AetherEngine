@@ -20,7 +20,7 @@ protocol PassedThroughSound: AnyObject, Sendable {
     /// The one verdict for `track`: the track itself (confirmed, packs, has silence), then the carrier.
     /// Sent, its stream is open in its silence, read from `source`, and `heard` hears what follows; a
     /// stream open already goes on into it (the next title, another track: no reset) while the track rides
-    /// its carrier's shape; a track of the other shape (TrueHD's eight channels, every other format's two)
+    /// its carrier's shape; a track of the other shape (`AudioPassthrough.carrier(for:)`: eight channels or two)
     /// ends it, and its own opens from rest. A stream that
     /// opens from rest always opens behind the receiver's reset (`ReceiverReset`), before the carrier
     /// is asked, while the sound leaves by HDMI; a track that decodes anyway never runs it. Refused, a stream kept open from the last title has ended on a
@@ -120,7 +120,7 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
 /// player's drain and carrier given back and a new one's reset and hold are turns of the same line.
 ///
 /// The stream's life is its player's: a caller's stream stays open through a pause of any length, a
-/// seek, a stall, the next title and another track of its carrier's shape (`PassthroughFormat.carrier`); a track of
+/// seek, a stall, the next title and another track of its carrier's shape (`AudioPassthrough.carrier(for:)`); a track of
 /// the other shape, or another caller's open, ends it on a whole burst,
 /// gives the carrier back and opens from rest behind the reset, by rule, so a rate asked away and back
 /// and whatever else the receiver heard between players never matter. A caller's close ends only its
@@ -229,7 +229,7 @@ final class ReceiverLine: @unchecked Sendable {
     /// first), and the reset runs while the sound leaves by HDMI.
     func opensFromRest(caller: Int, on shape: Carrier) -> Bool {
         let goesOn = lock.withLock { () -> Bool in
-            guard let opened, opened.caller == caller, opened.silence.format.carrier == shape else { return false }
+            guard let opened, opened.caller == caller, opened.silence.carrier == shape else { return false }
             return (closedThrough[caller] ?? 0) < opened.openSaid
         }
         return !goesOn && carrier.leavesByHDMI
@@ -271,7 +271,7 @@ final class ReceiverLine: @unchecked Sendable {
     func outputChanged(caller: Int) {
         turns.take { [self] in
             guard let current = lock.withLock({ opened }), current.caller == caller else { return }
-            if case .refused(let why) = carrier.hold(current.silence.format.carrier) { moveToDecoded(current, why) }
+            if case .refused(let why) = carrier.hold(current.silence.carrier) { moveToDecoded(current, why) }
         }
     }
 
@@ -314,8 +314,8 @@ final class ReceiverLine: @unchecked Sendable {
             return sent
         }
         if let current = lock.withLock({ opened }) {
-            if current.caller == caller, current.silence.format.carrier == format.carrier {
-                if case .refused(let why) = carrier.hold(format.carrier) {
+            if current.caller == caller, current.silence.carrier == silence.carrier {
+                if case .refused(let why) = carrier.hold(silence.carrier) {
                     stopAndGiveBack(current, "the carrier was refused for the next track")
                     return .decodes(why)
                 }
@@ -328,19 +328,19 @@ final class ReceiverLine: @unchecked Sendable {
             await endTheStream(for: caller, current.caller == caller ? "the next track rides another carrier"
                                                                      : "another player opens its own stream")
         }
-        if let refused = carrier.refusal(before: format.carrier) {
+        if let refused = carrier.refusal(before: silence.carrier) {
             giveBackCarrier("the carrier was refused before anything was asked")
             return .decodes(refused)
         }
         if carrier.leavesByHDMI {
-            await runReset(for: caller, number: number, shape: format.carrier)
+            await runReset(for: caller, number: number, shape: silence.carrier)
             guard !closed(after: number, caller: caller) else {
                 EngineLog.emit("[Passthrough] closed while the receiver's reset ran: no stream opens", category: .engine)
                 giveBackCarrier("no stream opened behind the reset")
                 return sent
             }
         }
-        if case .refused(let why) = carrier.hold(format.carrier) {
+        if case .refused(let why) = carrier.hold(silence.carrier) {
             giveBackCarrier("the carrier was refused")
             return .decodes(why)
         }
@@ -399,7 +399,7 @@ final class ReceiverLine: @unchecked Sendable {
             streamsOpened += 1
             return (streamsOpened, self.muted.contains(caller))
         }
-        let stream = ReceiverStream(silence: silence, source: source, opening: OpeningSilence.fromCold, output: makeOutput(silence.format.carrier),
+        let stream = ReceiverStream(silence: silence, source: source, opening: OpeningSilence.fromCold, output: makeOutput(silence.carrier),
                                     ticks: makeTicks(),
                                     events: events) { [weak self] event in self?.streamSaid(event, number: number) }
         if muted { stream.mute(true) }
