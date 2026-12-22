@@ -21,17 +21,24 @@
 
 import Foundation
 
-/// TrueHD access units laid into MAT frames (IEC 61937-9), each unit at the place its own timing
-/// field says it plays, on TrueHD's standard carrier: eight channels at 192 kHz, where an access unit
-/// (1/1200 s) has 2,560 bytes of room and a 61,424-byte frame holds 24 of them, 20 ms. This lays out
-/// what FFmpeg's `spdif` muxer does, byte for byte; unlike it, a unit past its room is caught up by the
-/// units after it rather than forgotten.
+/// TrueHD access units laid into MAT frames (IEC 61937-9), each unit at the place its input timing
+/// says it comes into the decoder, on TrueHD's standard carrier: eight channels at 192 kHz, where an
+/// access unit (1/1200 s) has 2,560 bytes of room and a 61,424-byte frame holds 24 of them, 20 ms.
+/// Where a restart header's output timing is not where the units before it lead (an encoder's segment
+/// join, where the decoder's buffer starts again and the input timing jumps ahead by up to its whole
+/// delay, about 36 ms on a film measured), the input timing is read on the clock the output timing
+/// keeps, so the carrier keeps the sound's time and the decoder is never handed more than its buffer.
+/// This lays out what FFmpeg's `spdif` muxer does since its July 2026 change (its output timing
+/// discontinuity, padding up to two frames), byte for byte; unlike it, a unit past its room is caught
+/// up by the units after it rather than forgotten.
 struct MATFramer {
     static let frameBytes = 61_424
     /// The frame and its burst preamble, padded to the burst's period.
     static let burstBytes = 61_440
     /// The bytes of room an access unit has.
     static let room = 2560
+    /// The most padding a unit's timing may ask for before it is read as a jump: two frames, FFmpeg's.
+    static let mostPadding = 2 * frameBytes
 
     private static let start: [UInt8] = [0x07, 0x9E, 0x00, 0x03, 0x84, 0x01, 0x01, 0x01, 0x80, 0x00, 0x56, 0xA5,
                                          0x3B, 0xF4, 0x81, 0x83, 0x49, 0x80, 0x77, 0xE0]
@@ -48,14 +55,17 @@ struct MATFramer {
     private var previousTiming: Int?
     private var previousSize = 0
     private var debt = 0
+    /// The output timing of the unit laid last: its restart header's, or the last one's moved on a unit
+    /// at a time.
+    private var outputTiming: Int?
     /// The next unit is laid one unit after the last, whatever its timing says (`follows()`).
     private var nextFollows = false
     /// Bytes of a unit split across two packets.
     private var partial: [UInt8] = []
 
-    /// The next unit laid follows the last one directly, whatever its own timing field says: where a
-    /// track's units go on after units of another run (its silence, `SilentTrueHD`), so the join is
-    /// laid as two units in a row and never read as padding or a jump.
+    /// The next unit laid follows the last one directly, whatever its own timing says: where one run of
+    /// units goes on into another (a track after its silence, `SilentTrueHD`, or silence after the
+    /// track), so the join is laid as two units in a row and never read as padding or a jump.
     mutating func follows() {
         nextFollows = true
     }
@@ -84,16 +94,43 @@ struct MATFramer {
         return 40 << Int(bits & 3)
     }
 
+    /// The output timing in the restart header of a major sync's first substream, as FFmpeg's
+    /// `truehd_parse_access_unit` reads it: after the major sync (and its extension) and one directory
+    /// entry a substream, a block header and a restart header with its sync, then the noise type.
+    private static func outputTiming(majorSync unit: ArraySlice<UInt8>) -> Int? {
+        let u = Array(unit.dropFirst(4))
+        guard u.count >= 27, u[0] == 0xF8, u[1] == 0x72, u[2] == 0x6F, u[3] == 0xBA || u[3] == 0xBB else { return nil }
+        var at = 28 + (u[3] == 0xBA && u[25] & 1 == 1 ? 2 + Int(u[26] >> 4) * 2 : 0)
+        for _ in 0..<(u[16] >> 4) {
+            guard at + 2 <= u.count else { return nil }
+            at += u[at] >> 7 == 1 ? 4 : 2
+        }
+        guard at + 4 <= u.count else { return nil }
+        let bits = UInt32(u[at]) << 24 | UInt32(u[at + 1]) << 16 | UInt32(u[at + 2]) << 8 | UInt32(u[at + 3])
+        guard u[16] >> 4 > 0, bits >> 30 == 3, bits >> 17 & 0x1FFF == 0x31EA >> 1 else { return nil }
+        return Int(bits & 0xFFFF)
+    }
+
     private mutating func lay(_ unit: ArraySlice<UInt8>, into done: inout [Data]) {
         if let spu = Self.samples(majorSync: unit) { samplesPerUnit = spu }
         guard let spu = samplesPerUnit else { return }
         let timing = Int(unit[unit.startIndex + 2]) << 8 | Int(unit[unit.startIndex + 3])
+        // How far this unit's output timing has stepped from where the units before lead, which moves
+        // its input timing onto their clock.
+        var step = 0
+        let led = outputTiming.map { ($0 + spu) & 0xFFFF }
+        if let output = Self.outputTiming(majorSync: unit) {
+            if let led, !nextFollows { step = Int(Int16(truncatingIfNeeded: led - output)) }
+            outputTiming = output
+        } else {
+            outputTiming = nextFollows ? nil : led
+        }
         var padding = 0
         if let previous = previousTiming {
-            let samples = nextFollows ? spu : (timing - previous) & 0xFFFF
+            let samples = nextFollows ? spu : ((timing - previous) & 0xFFFF) + step
             let due = samples * Self.room / spu
             padding = due - previousSize - debt
-            if abs(padding) >= Self.frameBytes / 2 {
+            if padding > Self.mostPadding || padding <= -Self.frameBytes / 2 {
                 // A jump in the units' timing (a damaged stretch, a splice), or so far behind that
                 // catching up means nothing: laid on from here with no padding and nothing owed, as
                 // FFmpeg's `spdif_header_truehd` does for any timing it calls unusual.

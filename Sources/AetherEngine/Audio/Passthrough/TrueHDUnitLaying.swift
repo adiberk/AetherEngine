@@ -4,15 +4,15 @@ import Foundation
 /// the anchor places them and silent ones (`SilentTrueHD`) everywhere else, so the MAT frames never
 /// stop and a join is between two units, never two bursts. Silence after the track is stamped to follow
 /// its last unit; the track after silence goes on from one of its own major syncs (a decoder starts
-/// nowhere else), placed by the anchor to the nearest unit and laid as the unit after the last
-/// (`MATFramer.follows()`). Inside the track each unit follows the last, whatever its stamp (a file's
+/// nowhere else), placed by the anchor to the nearest unit. Either way the join is laid as the unit
+/// after the last (`MATFramer.follows()`). Inside the track each unit follows the last, whatever its stamp (a file's
 /// are to the millisecond, more than half a unit); the track is left only where its place and the
 /// line's part by more than `PassthroughClock.tolerance`, and joined again as after silence. The track
 /// is read a packet ahead of where it plays, and split into its units as it is read.
 ///
 /// Laid on TrueHD's standard carrier (`Carrier.eightChannel`): a MAT frame every 20 ms, each unit with
 /// its standard room, whose 24.576 Mbit/s is what TrueHD's peak rate (18 Mbit/s) is defined against,
-/// so every unit of a track fits at its place. Never heard: no receiver here has played it.
+/// so every unit of a track fits at its place.
 struct TrueHDUnitLaying: BurstLaying {
     /// Carrier frames an access unit lasts: 1/1200 s.
     static let unitFrames = Int64(Carrier.rate / 1200)
@@ -109,6 +109,7 @@ struct TrueHDUnitLaying: BurstLaying {
         guard inTrack else { return }
         inTrack = false
         silence.restart(at: lastTrackTiming + SilentTrueHD.samplesPerUnit)
+        framer.follows()
     }
 
     private static func isMajorSync(_ unit: Data) -> Bool {
