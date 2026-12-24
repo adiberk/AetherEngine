@@ -133,8 +133,9 @@ final class SegmentCache: @unchecked Sendable {
     /// producer did not record it (live, or an unresolved time base), and callers must treat that
     /// as "no claim" rather than as bad news.
     private var videoReaches: [Int: VideoReach] = [:]
-    /// A passed-through track's packets, kept for as long as each segment is (`TrackPacketStore`): told of
-    /// every adoption, every entry let go and every segment abandoned, under this lock.
+    /// A passed-through track's packets, kept no longer than each segment is (`TrackPacketStore`): told of
+    /// every adoption, every entry let go and every segment abandoned, and asked at every prune what lies
+    /// far behind the reading, which goes with its segment; under this lock.
     private var trackPackets: TrackPacketStore?
     /// #369: log-classification threshold: a run wider than this is a discontinuity-scale cut
     /// leap, not a long GOP. (It used to DROP such runs from the counters on the assumption they
@@ -1170,6 +1171,8 @@ final class SegmentCache: @unchecked Sendable {
     /// is never evicted even when it alone exceeds the budget. Nearest-first eviction from the far
     /// ends keeps each side of the resident span contiguous, so the provider's residency gate
     /// (a resident backward target = no producer restart) holds across the whole retained span.
+    /// A passed-through track bounds the span behind further: what lies below the window and far behind
+    /// where its sound is read goes, whatever the budget.
     private func pruneOutsideWindow() -> [URL] {
         if let limits = nativeLiveDVRPolicy?.snapshot {
             var keptBytes = entryBytes.reduce(0) { $0 + (isNativeLiveMandatory($1.key) ? $1.value : 0) }
@@ -1189,6 +1192,14 @@ final class SegmentCache: @unchecked Sendable {
         let lo = currentTargetIndex - backwardWindow
         let hi = max(currentTargetIndex + forwardWindow, _highestStoredIndex)
         var doomed: [URL] = []
+        // A passed-through track's sound is kept only near where the film is read: a segment whose sound
+        // is let go goes with it, so a seek back there is a place never read and the producer reads its
+        // picture and its sound again (`TrackPacketStore.letGoFarBehind(below:)`).
+        if let keptFrom = trackPackets?.letGoFarBehind(below: lo) {
+            for k in entries.keys where k < keptFrom {
+                if let url = forget(k) { doomed.append(url) }
+            }
+        }
         if retentionBudgetBytes > 0 {
             var extras: [(index: Int, bytes: Int)] = []
             var keptBytes = 0
@@ -1200,7 +1211,10 @@ final class SegmentCache: @unchecked Sendable {
                     keptBytes += bytes
                 }
             }
-            guard !extras.isEmpty else { return [] }
+            guard !extras.isEmpty else {
+                _evictionCount += doomed.count
+                return doomed
+            }
             extras.sort { abs($0.index - currentTargetIndex) < abs($1.index - currentTargetIndex) }
             for (k, bytes) in extras {
                 if keptBytes + bytes <= retentionBudgetBytes {

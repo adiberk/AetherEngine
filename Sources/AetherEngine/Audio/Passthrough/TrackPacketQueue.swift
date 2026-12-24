@@ -50,6 +50,10 @@ final class TrackPacketQueue: TrackSource, @unchecked Sendable {
         }
     }
 
+    var held: TrackPacketsHeld {
+        lock.withLock { TrackPacketsHeld(packets: packets.count, bytes: packets.reduce(0) { $0 + $1.data.count }) }
+    }
+
     // MARK: - The stream
 
     func packet(from film: CMTime) -> TrackPacket? {

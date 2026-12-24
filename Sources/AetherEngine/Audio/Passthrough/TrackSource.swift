@@ -21,6 +21,18 @@ protocol TrackSource: AnyObject, Sendable {
     func packet(from film: CMTime) -> TrackPacket?
     /// The packet after `packet` in the track's order; nil while the source has none yet.
     func packet(after packet: TrackPacket) -> TrackPacket?
+    /// What the source holds now, said on the film's ten-second line.
+    var held: TrackPacketsHeld { get }
+}
+
+/// How many packets a source holds and their bytes.
+struct TrackPacketsHeld: Equatable, Sendable {
+    let packets: Int
+    let bytes: Int
+
+    var summary: String {
+        "the source holds \(packets) packets, \(String(format: "%.1f", Double(bytes) / 1_048_576)) MB"
+    }
 }
 
 /// How a laying reads its track from the source, a packet at a time from where the line may next lay

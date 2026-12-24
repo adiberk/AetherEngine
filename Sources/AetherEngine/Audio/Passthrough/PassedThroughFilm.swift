@@ -95,6 +95,8 @@ final class PassedThroughFilm {
     private var seeking = false
     private var running = false
     private var lastDrift: CMTime?
+    /// Where the loaded title's stream reads its track, for the ten-second line.
+    private var packets: (any TrackSource)?
     /// The title went to decoded sound because its sound left HDMI: back on HDMI, it is passed through again.
     private var decodedForTheRoute = false
     /// A load has begun (`nextTitle`) and not reached the film yet.
@@ -150,6 +152,7 @@ final class PassedThroughFilm {
     func load(_ track: PassedThroughTrack, asked: AudioPassthrough, freshStartRefused: AudioPassthroughRefusal? = nil) {
         title += 1
         let this = title
+        packets = track.packets
         phase = .opening
         openingOver = false
         running = false
@@ -193,6 +196,7 @@ final class PassedThroughFilm {
     func loadDecoded() {
         title += 1
         let this = title
+        packets = nil
         running = false
         loadBegun = false
         phase = .closing
@@ -383,6 +387,7 @@ final class PassedThroughFilm {
     @discardableResult
     func close() -> Task<Void, Never> {
         title += 1
+        packets = nil
         running = false
         playWaits = false
         playIntended = false
@@ -406,7 +411,8 @@ final class PassedThroughFilm {
         let rate = reading.rateAgainstSound.map { String(format: "%.6f", $0) } ?? "unknown"
         EngineLog.emit("[Passthrough] film at \(String(format: "%.1f", CMTimeGetSeconds(reading.film))) s: the picture less the "
                        + "sound \(drift), the picture's rate against the sound's clock \(rate); "
-                       + (sound.counted?.summary ?? "no stream"), category: .engine)
+                       + (sound.counted?.summary ?? "no stream") + "; " + (packets?.held.summary ?? "no source"),
+                       category: .engine)
     }
 
     // MARK: - What the sound says back

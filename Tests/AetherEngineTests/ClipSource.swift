@@ -27,6 +27,10 @@ final class ClipSource: TrackSource, @unchecked Sendable {
         return first { $0.film >= from }
     }
 
+    var held: TrackPacketsHeld {
+        lock.withLock { TrackPacketsHeld(packets: packets.count, bytes: packets.reduce(0) { $0 + $1.data.count }) }
+    }
+
     func packet(after packet: TrackPacket) -> TrackPacket? {
         let film = Carrier.frames(packet.film)
         return first { ($0.film, $0.order) > (film, packet.order) }

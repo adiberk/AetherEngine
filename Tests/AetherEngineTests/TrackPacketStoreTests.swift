@@ -4,9 +4,10 @@ import Testing
 @testable import AetherEngine
 
 /// A passed-through track's packets kept beside the picture's segments (`TrackPacketStore`): read by
-/// time and by order, kept exactly as long as the cache keeps each segment (a seek back into cached
-/// segments finds them; every way a segment leaves takes them), and a newer producer's write never
-/// mixed with an older one's.
+/// time and by order, never longer than the cache keeps each segment (a seek back into cached segments
+/// finds them; every way a segment leaves takes them), only near where the stream reads (further behind,
+/// the segment goes with its sound, so a rewind there reads both again), and a newer producer's write
+/// never mixed with an older one's.
 @Suite("TrackPacketStore")
 struct TrackPacketStoreTests {
     private static func film(_ ms: Int64) -> CMTime { CMTime(value: ms, timescale: 1000) }
@@ -179,5 +180,158 @@ struct TrackPacketStoreTests {
         Self.fill(store, segment: 0, fromMs: 0, toMs: 4000)
         cache.close()
         #expect(store.packet(from: .zero) == nil)
+    }
+
+    // MARK: - Only near where the film is read
+
+    /// A film played through the provider as AVPlayer and the producer play it: four-second segments,
+    /// the producer ten segments past AVPlayer's fetch, the stream reading the track up to the picture,
+    /// a TrueHD track's 1,200 packets a second, and a cache whose budget forgets nothing.
+    private final class Film: @unchecked Sendable {
+        static let perSecond: Int64 = 1200
+        static let segmentSeconds: Int64 = 4
+        static let packetBytes = 40
+        static let segments = 200
+
+        let cache = SegmentCache(forwardWindow: 10, backwardWindow: 20, retentionBudgetBytes: 1 << 40)
+        let store = TrackPacketStore()
+        private let lock = NSLock()
+        private var _restarts: [Int] = []
+        var restarts: [Int] { lock.withLock { _restarts } }
+        lazy var provider = VideoSegmentProvider(
+            cache: cache,
+            segments: (0..<Self.segments).map { i in
+                HLSVideoEngine.Segment(startPts: Int64(i) * 4000, endPts: Int64(i + 1) * 4000,
+                                       startSeconds: Double(i) * 4, durationSeconds: 4)
+            },
+            codecsString: "hvc1.2.4.L120.B0", supplementalCodecs: nil, resolution: (1920, 1080),
+            videoRange: .sdr, frameRate: 24, hdcpLevel: nil, sourceBitrate: 8_000_000,
+            restartHandler: { [weak self] index in
+                // The producer re-anchored at `index`: a newer producer reads that segment again.
+                guard let self else { return }
+                self.lock.withLock { self._restarts.append(index) }
+                self.write(index, epoch: 2)
+            })
+        /// The last segment the producer wrote.
+        private(set) var front = -1
+        /// The last packet the stream read.
+        private(set) var read: TrackPacket?
+
+        init() { cache.keepTrackPackets(in: store) }
+        deinit { cache.close() }
+
+        static func film(_ order: Int64) -> CMTime { CMTime(value: order, timescale: Int32(perSecond)) }
+        static func at(_ seconds: Int64) -> CMTime { CMTime(value: seconds, timescale: 1) }
+
+        /// The producer of `epoch` reads segment `index`'s packets and the cache takes the segment.
+        func write(_ index: Int, epoch: UInt64 = 1) {
+            let first = Int64(index) * Self.segmentSeconds * Self.perSecond
+            for order in first..<(first + Self.segmentSeconds * Self.perSecond) {
+                store.add(Data(repeating: UInt8(epoch), count: Self.packetBytes), film: Self.film(order),
+                          segment: index, epoch: epoch)
+            }
+            cache.store(index: index, data: Data(repeating: 0xAB, count: 10))
+        }
+
+        /// The picture plays through segment `last`: AVPlayer fetches a segment past it, the producer
+        /// stays ten past that, and the stream reads (unless `reading` is false) up to the picture.
+        func play(through last: Int, reading: Bool = true) {
+            for playing in 0...last {
+                while front < min(playing + 11, Self.segments - 1) {
+                    front += 1
+                    write(front)
+                }
+                _ = provider.mediaSegment(at: playing + 1)
+                if reading { readTo(Self.at(Int64(playing + 1) * Self.segmentSeconds)) }
+            }
+        }
+
+        /// The stream reads on to `end`, from `start` if it has read nothing yet.
+        func readTo(_ end: CMTime, from start: CMTime = .zero) {
+            var packet = read.map(store.packet(after:)) ?? store.packet(from: start)
+            while let next = packet, CMTimeCompare(next.film, end) < 0 {
+                read = next
+                packet = store.packet(after: next)
+            }
+        }
+
+        /// A seek: the stream reads anew from `place`.
+        func seek(to place: CMTime) {
+            read = nil
+            readTo(CMTimeAdd(place, Self.at(1)), from: place)
+        }
+    }
+
+    /// Ten minutes of the film: the kept stretch behind the stream (`keptBehind`, plus the segment it
+    /// starts in), and what the producer read ahead: its ten segments past AVPlayer's fetch, which is a
+    /// segment past the picture.
+    private static let mostHeld = Int((CMTimeGetSeconds(TrackPacketStore.keptBehind) + 4 + 12 * 4)) * 1200
+
+    @Test("Ten minutes of a TrueHD track, the cache forgetting nothing: the store holds the kept stretch and what is ahead")
+    func holdsOnlyNearTheReading() throws {
+        let film = Film()
+        film.play(through: 149)
+        let held = film.store.held
+        #expect(held.packets <= Self.mostHeld, "held \(held.packets) packets")
+        #expect(held.packets >= Int(CMTimeGetSeconds(TrackPacketStore.keptBehind)) * 1200)
+        #expect(held.bytes == held.packets * Film.packetBytes)
+        // What is let go goes with its picture, so a seek there is a place never read.
+        #expect(film.cache.peekURL(index: 0) == nil)
+        #expect(film.cache.peekURL(index: 100) == nil)
+        #expect(film.store.packet(from: Film.at(300)) == nil)
+    }
+
+    @Test("A skip back inside the kept stretch is served from the store and the cache, and plays on, with no restart")
+    func aSkipBackInsideIsServed() throws {
+        let film = Film()
+        film.play(through: 149)
+        #expect(film.provider.mediaSegment(at: 135) != nil)
+        #expect(film.restarts.isEmpty)
+        film.seek(to: Film.at(540))
+        #expect(film.read.map { $0.film >= Film.at(540) && CMTimeCompare($0.film, Film.at(541)) < 0 } == true)
+        // Read on to the picture, every packet in turn.
+        var packet = try #require(film.read)
+        while let next = film.store.packet(after: packet), CMTimeCompare(next.film, Film.at(600)) < 0 {
+            #expect(next.order == packet.order + 1)
+            packet = next
+        }
+        #expect(packet.film == Film.film(600 * 1200 - 1))
+    }
+
+    @Test("A rewind behind the kept stretch is a place never read: the producer reads it again and it plays on")
+    func aRewindBehindReadsAgain() throws {
+        let film = Film()
+        film.play(through: 149)
+        #expect(film.provider.mediaSegment(at: 75) != nil)
+        #expect(film.restarts == [75])
+        // The new producer's run is kept, though the stream has not read there yet.
+        film.write(76, epoch: 2)
+        film.seek(to: Film.at(300))
+        let first = try #require(film.read)
+        #expect(first.data.first == 2)
+        film.readTo(Film.at(308))
+        #expect(film.read?.film == Film.film(308 * 1200 - 1))
+    }
+
+    @Test("A producer restart over a stretch still kept waits beside the run served until the cache adopts it")
+    func aRestartInsideKeepsShownAndStaged() throws {
+        let film = Film()
+        film.play(through: 149)
+        let rewritten = 145
+        let first = Int64(rewritten) * Film.segmentSeconds * Film.perSecond
+        for order in first..<(first + 100) {
+            film.store.add(Data(repeating: 2, count: Film.packetBytes), film: Film.film(order), segment: rewritten, epoch: 2)
+        }
+        #expect(film.store.packet(from: Film.at(580))?.data.first == 1)
+        film.cache.store(index: rewritten, data: Data(repeating: 0xAB, count: 10))
+        #expect(film.store.packet(from: Film.at(580))?.data.first == 2)
+    }
+
+    @Test("A track the stream does not read while the film plays never grows with it")
+    func unreadDoesNotGrow() throws {
+        let film = Film()
+        film.play(through: 149, reading: false)
+        #expect(film.store.held.packets <= Int(CMTimeGetSeconds(TrackPacketStore.keptSpan) + 4) * 1200)
+        #expect(film.cache.peekURL(index: 0) == nil)
     }
 }
