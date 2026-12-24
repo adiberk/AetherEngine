@@ -12,11 +12,12 @@ import CoreMedia
 /// again) finds the sound still here, and nothing outlives its segment.
 ///
 /// Nor does a segment outlive its sound: at every prune the cache asks this store to let go of what lies
-/// far behind (`letGoFarBehind(below:)`: `keptBehind` behind where the stream last read, `keptSpan`
-/// behind the newest packet), and lets those segments' pictures go with it, so a seek back there is a
-/// place never read and the producer reads its picture and its sound again, as for a seek forward. What
-/// lies ahead is what the producer has read ahead, which its park bounds (`bufferAheadSegments`, ten
-/// four-second segments past AVPlayer's fetch unless the host asks for more).
+/// far from where the film is read (`letGoFar(keeping:)`: `keptBehind` behind where the stream last
+/// read, `keptSpan` behind the newest packet, `keptAhead` past the later of the two), and lets those
+/// segments' pictures go with it, so a seek there is a place never read and the producer reads its
+/// picture and its sound again. What lies ahead of the reading is what the producer has read ahead,
+/// which its park bounds (`bufferAheadSegments`, ten four-second segments past AVPlayer's fetch unless
+/// the host asks for more), and what a seek back left behind it, which `keptAhead` lets go.
 ///
 /// A segment written again by a newer producer (a restart that re-reads a stretch) is kept beside the
 /// one the cache serves until the cache adopts the new one; a packet from an older producer than the
@@ -38,6 +39,12 @@ final class TrackPacketStore: TrackSource, @unchecked Sendable {
     /// lead with room, so a track the stream is not reading (muted while the film plays) never grows
     /// with the film.
     static let keptSpan = CMTime(value: 240, timescale: 1)
+    /// How far past the later of where the stream last read and the newest packet a segment may lie and
+    /// still be kept: past the producer's lead (ten four-second segments past AVPlayer's fetch, which is
+    /// a few seconds past the picture: about 40 to 50 s) and past the runs a restarted producer re-reads
+    /// just ahead, with room. Further is what a seek left behind it (the stretch around the place a far
+    /// rewind jumped from), let go with its pictures, so a few rewinds never stack one kept stretch each.
+    static let keptAhead = CMTime(value: 90, timescale: 1)
 
     /// One producer's packets for one segment, in the track's order, and their bytes.
     private struct Run {
@@ -150,25 +157,37 @@ final class TrackPacketStore: TrackSource, @unchecked Sendable {
         }
     }
 
-    /// Lets go of every segment wholly behind the later of `keptBehind` before where the stream last read
-    /// and `keptSpan` before the newest packet, but never one at or above `ceiling`: the segments the
-    /// cache keeps whatever happens, around AVPlayer's fetch (right after a seek back, the stream has not
-    /// read the new place yet while the producer is already writing it). Says the first segment kept, so
-    /// the cache lets the pictures before it go too; nil when nothing lies that far behind.
-    func letGoFarBehind(below ceiling: Int) -> Int? {
+    /// Lets go of every segment far from where the film is read: wholly behind the later of `keptBehind`
+    /// before where the stream last read and `keptSpan` before the newest packet, or wholly past
+    /// `keptAhead` after the later of the two; but never one inside `window`, the segments the cache keeps
+    /// whatever happens, from behind AVPlayer's fetch to as far as the producer may write past it (right
+    /// after a seek back the stream has not read the new place yet while the producer is already writing
+    /// it, and the stretch ahead of a restarted producer is still being served). Says the first and the
+    /// last segment kept, so the cache lets the pictures outside them go too; nil on a side where
+    /// nothing lies that far.
+    func letGoFar(keeping window: ClosedRange<Int>) -> (from: Int?, through: Int?) {
         lock.withLock {
-            let behindTheReading = readAt.map { CMTimeSubtract($0, Self.keptBehind) }
-            let behindTheNewest = newest.map { CMTimeSubtract($0, Self.keptSpan) }
-            guard let line = [behindTheReading, behindTheNewest].compactMap({ $0 }).max(by: { CMTimeCompare($0, $1) < 0 }),
-                  let far = segments.filter({ $0.value.shown?.packets.last.map { CMTimeCompare($0.film, line) < 0 } ?? false })
-                    .keys.max() else { return nil }
-            let keptFrom = min(far + 1, ceiling)
-            for segment in segments.keys where segment < keptFrom {
+            let later = { (one: CMTime?, other: CMTime?) in
+                [one, other].compactMap { $0 }.max { CMTimeCompare($0, $1) < 0 }
+            }
+            var from: Int?
+            if let line = later(readAt.map { CMTimeSubtract($0, Self.keptBehind) }, newest.map { CMTimeSubtract($0, Self.keptSpan) }),
+               let far = segments.filter({ $0.value.shown?.packets.last.map { CMTimeCompare($0.film, line) < 0 } ?? false })
+                .keys.max() {
+                from = min(far + 1, window.lowerBound)
+            }
+            var through: Int?
+            if let line = later(readAt, newest).map({ CMTimeAdd($0, Self.keptAhead) }),
+               let far = segments.filter({ $0.value.shown?.packets.first.map { CMTimeCompare($0.film, line) > 0 } ?? false })
+                .keys.min() {
+                through = max(far - 1, window.upperBound)
+            }
+            for segment in segments.keys where segment < from ?? .min || segment > through ?? .max {
                 dropShown(segment)
                 dropStaged(segment)
                 segments[segment] = nil
             }
-            return keptFrom
+            return (from, through)
         }
     }
 

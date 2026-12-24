@@ -135,7 +135,7 @@ final class SegmentCache: @unchecked Sendable {
     private var videoReaches: [Int: VideoReach] = [:]
     /// A passed-through track's packets, kept no longer than each segment is (`TrackPacketStore`): told of
     /// every adoption, every entry let go and every segment abandoned, and asked at every prune what lies
-    /// far behind the reading, which goes with its segment; under this lock.
+    /// far from the reading, which goes with its segment; under this lock.
     private var trackPackets: TrackPacketStore?
     /// #369: log-classification threshold: a run wider than this is a discontinuity-scale cut
     /// leap, not a long GOP. (It used to DROP such runs from the counters on the assumption they
@@ -1171,8 +1171,8 @@ final class SegmentCache: @unchecked Sendable {
     /// is never evicted even when it alone exceeds the budget. Nearest-first eviction from the far
     /// ends keeps each side of the resident span contiguous, so the provider's residency gate
     /// (a resident backward target = no producer restart) holds across the whole retained span.
-    /// A passed-through track bounds the span behind further: what lies below the window and far behind
-    /// where its sound is read goes, whatever the budget.
+    /// A passed-through track bounds the span further: what lies far from where its sound is read, behind
+    /// the window or past the producer's reach, goes, whatever the budget.
     private func pruneOutsideWindow() -> [URL] {
         if let limits = nativeLiveDVRPolicy?.snapshot {
             var keptBytes = entryBytes.reduce(0) { $0 + (isNativeLiveMandatory($1.key) ? $1.value : 0) }
@@ -1193,10 +1193,12 @@ final class SegmentCache: @unchecked Sendable {
         let hi = max(currentTargetIndex + forwardWindow, _highestStoredIndex)
         var doomed: [URL] = []
         // A passed-through track's sound is kept only near where the film is read: a segment whose sound
-        // is let go goes with it, so a seek back there is a place never read and the producer reads its
-        // picture and its sound again (`TrackPacketStore.letGoFarBehind(below:)`).
-        if let keptFrom = trackPackets?.letGoFarBehind(below: lo) {
-            for k in entries.keys where k < keptFrom {
+        // is let go goes with it, so a seek there is a place never read and the producer reads its picture
+        // and its sound again (`TrackPacketStore.letGoFar(keeping:)`). Never inside the window from `lo`
+        // to as far as the producer may write past the fetch (its park), which `hi` is not: `hi` takes the
+        // highest index stored since the last restart, which a stretch left ahead by a seek back can raise.
+        if let kept = trackPackets?.letGoFar(keeping: lo...(currentTargetIndex + forwardWindow)) {
+            for k in entries.keys where k < kept.from ?? .min || k > kept.through ?? .max {
                 if let url = forget(k) { doomed.append(url) }
             }
         }
