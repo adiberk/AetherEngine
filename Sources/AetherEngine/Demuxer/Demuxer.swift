@@ -2669,6 +2669,27 @@ public final class Demuxer: @unchecked Sendable {
 
     /// An out-of-range source timestamp was logged once for this demuxer. Guarded by `accessLock`.
     private var implausibleTimestampLogged = false
+    /// Where the last packet handed out ends, in seconds on the source's own axis.
+    private var lastPacketEnd: Double?
+
+    /// Whether the file is read to where it says it ends: the last packet handed out ends within
+    /// `AetherEngine.prematureEndShortfallSeconds` of the duration, the line the engine draws for an end of
+    /// playback too. An end of file by itself doesn't say so: a file cut short of its header, one still
+    /// being written, a reader that gave up and a parser lost in damage all report one. False with no
+    /// duration to hold it against.
+    var isReadToItsEnd: Bool {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        let length = duration
+        guard let ctx = formatContext, let end = lastPacketEnd, length > 0 else { return false }
+        let start = ctx.pointee.start_time == Int64.min ? 0 : Double(ctx.pointee.start_time) / Double(AV_TIME_BASE)
+        let missing = length - (end - start)
+        if missing > AetherEngine.prematureEndShortfallSeconds {
+            EngineLog.emit("[Demuxer] the file ended \(String(format: "%.1f", missing)) s short of its "
+                           + "\(String(format: "%.1f", length)) s: not taken for the film's end", category: .demux)
+        }
+        return missing <= AetherEngine.prematureEndShortfallSeconds
+    }
 
     /// Audit NAT-101 / DEC-101 / FEA-101 / SUB-105 / SEG-101: libavformat hands back whatever the
     /// container wrote (matroskadec stores a uint64 cluster time into an int64 pts and clamps
@@ -2682,6 +2703,7 @@ public final class Demuxer: @unchecked Sendable {
         let timeBase = index >= 0 && index < Int(ctx.pointee.nb_streams)
             ? ctx.pointee.streams[index]?.pointee.time_base : nil
         let pts = packet.pointee.pts, dts = packet.pointee.dts, duration = packet.pointee.duration
+        defer { notePacketEndLocked(packet, timeBase: timeBase) }
         guard SourceTimestampBounds.sanitize(packet, timeBase: timeBase ?? AVRational(num: 0, den: 0)),
               !implausibleTimestampLogged else { return packet }
         implausibleTimestampLogged = true
@@ -2691,6 +2713,12 @@ public final class Demuxer: @unchecked Sendable {
             category: .demux
         )
         return packet
+    }
+
+    private func notePacketEndLocked(_ packet: UnsafeMutablePointer<AVPacket>, timeBase: AVRational?) {
+        let start = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
+        guard start != Int64.min, let timeBase, timeBase.den > 0 else { return }
+        lastPacketEnd = (Double(start) + Double(max(0, packet.pointee.duration))) * Double(timeBase.num) / Double(timeBase.den)
     }
 
     /// What a failed `av_read_frame` means for a demuxer in this state: the code to throw, or nil for

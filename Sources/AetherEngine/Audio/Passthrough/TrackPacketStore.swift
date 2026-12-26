@@ -77,7 +77,7 @@ final class TrackPacketStore: TrackSource, @unchecked Sendable {
     /// The film's time of the last packet added, and the producer that added it.
     private var newest: CMTime?
     private var newestEpoch: UInt64?
-    /// Where the track's last packet starts, once a producer has read the file to its end.
+    /// Where the track's last packet starts, once a producer has read the film to its end.
     private var _end: CMTime?
 
     /// What the store holds now, for the film's ten-second line.
@@ -119,7 +119,7 @@ final class TrackPacketStore: TrackSource, @unchecked Sendable {
         }
     }
 
-    /// The producer of `epoch` read the file to its end: the last packet it added is the track's last. One
+    /// The producer of `epoch` read the film to its end: the last packet it added is the track's last. One
     /// that added none (it began past the track's end) says nothing of where that is.
     func fileEnded(epoch: UInt64) {
         lock.withLock {
@@ -160,7 +160,7 @@ final class TrackPacketStore: TrackSource, @unchecked Sendable {
         }
     }
 
-    /// The cache closed: nothing is kept.
+    /// The cache closed: nothing is kept (where the track ends is the file's, and stays).
     func forgetAll() {
         lock.withLock {
             segments.removeAll()
@@ -169,7 +169,6 @@ final class TrackPacketStore: TrackSource, @unchecked Sendable {
             readAt = nil
             newest = nil
             newestEpoch = nil
-            _end = nil
         }
     }
 

@@ -44,7 +44,7 @@ final class TrackPacketQueue: TrackSource, @unchecked Sendable {
         }
     }
 
-    /// The demux loop read the file to its end, its read begun under `epoch`: the newest packet is the
+    /// The demux loop read the film to its end, its read begun under `epoch`: the newest packet is the
     /// track's last. Said with none kept (a seek past the track's end), what was known stands.
     func fileEnded(epoch: UInt64) {
         lock.withLock {

@@ -440,6 +440,8 @@ struct TrackPacketStoreTests {
         #expect(store.end == nil, "a producer that began past the track's end doesn't know where it is")
         store.fileEnded(epoch: 1)
         #expect(store.end == Self.film(3968))
+        store.forgetAll()
+        #expect(store.end == Self.film(3968), "a cache that closes under a playing tail doesn't make the end wrong")
         Self.fill(store, segment: 1, fromMs: 4000, toMs: 5000, epoch: 3)
         #expect(store.end == nil, "a file read further has its end further on")
     }

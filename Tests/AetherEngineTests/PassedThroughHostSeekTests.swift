@@ -107,6 +107,28 @@ struct PassedThroughHostSeekTests {
         #expect(abs(CMTimeGetSeconds(try #require(packets.end)) - 7.968) < 0.05)
     }
 
+    @Test("software: a file that stops short of the length it gives says no end of its track, and still ends its title")
+    func softwareStopsShort() async throws {
+        try await PassthroughClip.cutShort("film-eac3.mkv", to: 100_000) { url in
+            let rig = Rig()
+            let host = SoftwarePlaybackHost()
+            defer { host.stop() }
+            host.audioPassthrough = PassedThroughFilmTests.asked
+            host.passedThroughFilm = rig.film
+            rig.reading = { [unowned host] in host.pictureReading() }
+            rig.play = { [unowned host] in host.play() }
+            let dem = Demuxer()
+            try dem.open(url: url)
+            try await host.load(demuxer: dem, startPosition: nil, audioSourceStreamIndex: nil)
+            let packets = try #require(host.passedThrough?.packets)
+            host.play()
+            try await rig.openAndPlay()
+            try await waitFor { rig.sound.words.contains("title ended") }
+            #expect(packets.held.packets > 0)
+            #expect(packets.end == nil)
+        }
+    }
+
     @Test("AVPlayer: a title played to its end says so to the sound")
     func nativeEnd() async throws {
         let session = HLSVideoEngine(url: PassthroughClip.url("film-eac3.mkv"), dvModeAvailable: false,

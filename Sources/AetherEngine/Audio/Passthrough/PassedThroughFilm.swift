@@ -36,13 +36,18 @@ final class PassedThroughFilm {
         /// Reload the title at its place, passed through: the output is back (the sound leaves by HDMI
         /// again after it went to decoded sound for that, or the app or an interruption gave the output
         /// back), once the route and the display have stayed back (`OutputReturnWatch`; a return that
-        /// cannot wait them out is said back, `returnFailed`), or a seek came back from past the end of a
-        /// stream that ended with its track. Its stream opens from rest in that reload, as a start's does.
+        /// cannot wait them out is said back, `returnFailed`), or the stream has ended with its track and the
+        /// picture plays where there is sound (`bringsTheSoundBack(at:)`). Its stream opens from rest in that
+        /// reload, as a start's does.
         case passThroughAgain
     }
 
     /// How often, while the film plays, the log says how far the picture is from the sound.
     static let driftEvery = CMTime(value: 10, timescale: 1)
+
+    /// How far before its track's end the picture may be when the stream has ended: the stream reads and
+    /// plays ahead of it (`ReceiverStream.lead`, the output's latency), with room.
+    static let endsAhead = CMTime(value: 1, timescale: 1)
 
     /// How long a title whose output is gone altogether (no route at all: the HDMI link down, the bar or
     /// the TV cycling) waits, paused or playing as it was left, before it goes to decoded sound. A short
@@ -95,6 +100,8 @@ final class PassedThroughFilm {
     private var seeking = false
     private var running = false
     private var lastDrift: CMTime?
+    /// The lip-sync offset set: positive puts the sound later than its picture.
+    private var lipSync = CMTime.zero
     /// Where the loaded title's stream reads its track, for the ten-second line.
     private var packets: (any TrackSource)?
     /// The title went to decoded sound because its sound left HDMI: back on HDMI, it is passed through again.
@@ -235,7 +242,7 @@ final class PassedThroughFilm {
     func pictureMoved(_ reading: PictureReading, road: String) {
         guard phase == .open else { return }
         guard reading.rate == 1 else { return held() }
-        guard playIntended, !seeking else { return }
+        guard playIntended, !seeking, !bringsTheSoundBack(at: reading.film) else { return }
         running = true
         EngineLog.emit("[Passthrough] the picture moves at \(String(format: "%.3f", CMTimeGetSeconds(reading.film))) s, "
                        + "seen by \(road): the track runs from there", category: .engine)
@@ -268,23 +275,27 @@ final class PassedThroughFilm {
     func seekLanded() {
         guard seeking else { return }
         seeking = false
-        guard !sound.hasEnded else { return landedAfterTheEnd() }
         pictureMayMove(road: "the seek's landing")
     }
 
-    /// A seek landed on a stream that has ended with its track, the picture still playing (a picture that
-    /// outlasts its sound): back before the track's end, the title is reloaded at its place, so its sound
-    /// opens from rest; past it, there is no sound to play.
-    private func landedAfterTheEnd() {
-        guard phase == .open, let film = picture()?.film, let end = packets?.end, CMTimeCompare(film, end) < 0 else { return }
-        EngineLog.emit("[Passthrough] a seek back from past the track's end: the title is to be passed through again at its place",
-                       category: .engine)
+    /// The picture plays at `film`: where there is sound its stream, ended with its track, will not play (a
+    /// seek back from the tail, or an end that was not the track's: the source has read past it since),
+    /// the title is passed through again at its place, so its sound opens from rest, and this says true.
+    /// A picture that only outlasts its sound plays on in silence.
+    private func bringsTheSoundBack(at film: CMTime) -> Bool {
+        guard sound.hasEnded else { return false }
+        let heard = CMTimeSubtract(film, lipSync)
+        if let end = packets?.end, CMTimeCompare(CMTimeAdd(heard, Self.endsAhead), end) >= 0 { return false }
+        EngineLog.emit("[Passthrough] the stream has ended and the picture plays at \(String(format: "%.3f", CMTimeGetSeconds(film))) s, "
+                       + "where there is sound: the title is to be passed through again at its place", category: .engine)
         passThroughAgain()
+        return true
     }
 
     /// The title has played to its end, and nothing brings its picture back: the stream ends with it.
     func titleEnded() {
         running = false
+        playIntended = false
         guard phase == .open else { return }
         sound.titleEnded()
     }
@@ -310,6 +321,7 @@ final class PassedThroughFilm {
     /// The lip-sync offset for a passed-through title, no reload: playing, the run is said again from
     /// the picture now, so it takes effect at once.
     func setLipSync(_ offset: CMTime) {
+        lipSync = offset
         sound.setLipSync(offset)
         guard phase == .open, running, let reading = picture(), reading.rate == 1 else { return }
         pictureMoved(reading, road: "the lip sync")
@@ -422,10 +434,11 @@ final class PassedThroughFilm {
     }
 
     /// The host's periodic tick: every `driftEvery` while the film plays, how far the picture is from
-    /// the sound, the picture's rate against the sound's clock, and the stream's counts so far.
+    /// the sound, the picture's rate against the sound's clock, and the stream's counts so far; and at
+    /// each, whether a stream that has ended is missed.
     func tick() {
         pictureMayMove(road: "the tick")
-        guard phase == .open, running, let reading = picture(), reading.rate == 1 else { return }
+        guard phase == .open, running, let reading = picture(), reading.rate == 1, !bringsTheSoundBack(at: reading.film) else { return }
         if let last = lastDrift, CMTimeCompare(CMTimeSubtract(reading.hostTime, last), Self.driftEvery) < 0 { return }
         lastDrift = reading.hostTime
         let drift = sound.film(atHostTime: reading.hostTime)

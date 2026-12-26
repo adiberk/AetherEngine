@@ -10,6 +10,15 @@ enum PassthroughClip {
         folder.appendingPathComponent(name)
     }
 
+    /// Runs `work` over a copy of the clip `name` holding only its first `bytes`: its header still says the
+    /// whole length, so its end of file is not the film's.
+    @MainActor static func cutShort(_ name: String, to bytes: Int, _ work: @MainActor (URL) async throws -> Void) async throws {
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(name)")
+        try Data(contentsOf: url(name)).prefix(bytes).write(to: copy)
+        defer { try? FileManager.default.removeItem(at: copy) }
+        try await work(copy)
+    }
+
     /// Every audio packet of `url`.
     static func packets(_ url: URL) throws -> [Data] {
         let demuxer = Demuxer()

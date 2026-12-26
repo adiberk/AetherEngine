@@ -4399,7 +4399,9 @@ final class SoftwarePlaybackHost {
                         guard aOut.enqueue(sampleBuffer: buf, ifEpoch: audioEpochBeforeRead) else { break }
                     }
                 }
-                passedThroughPackets?.fileEnded(epoch: passedEpochBeforeRead)
+                if let passedThroughPackets, demuxer.isReadToItsEnd {
+                    passedThroughPackets.fileEnded(epoch: passedEpochBeforeRead)
+                }
                 releaseRebufferHold("end of media, nothing left to rebuffer from")
                 waitForRenderer(.drainAll)
                 guard admitsRead(genBeforeRead) else { return !stopRequested() }

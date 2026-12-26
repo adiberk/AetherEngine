@@ -42,4 +42,20 @@ struct PassedThroughProducerTests {
         #expect(abs(CMTimeGetSeconds(packet.film) - 7.968) < 0.05)
         try await waitFor { passed.packets.end == packet.film }
     }
+
+    @Test("A file that stops short of the length it gives says no end of its track: what is missing is waited for",
+          .timeLimit(.minutes(1)))
+    @MainActor func aFileThatStopsShort() async throws {
+        try await PassthroughClip.cutShort("film-eac3.mkv", to: 100_000) { url in
+            let engine = HLSVideoEngine(url: url, dvModeAvailable: false,
+                                        audioPassthrough: AudioPassthrough(formats: [.dolbyDigitalPlus]))
+            _ = try engine.start()
+            defer { engine.stop() }
+            try await waitFor { engine.currentProducerFinished }
+            let packets = try #require(engine.passedThroughTrack).packets
+            #expect(packets.packet(from: .zero) != nil)
+            #expect(packets.packet(from: CMTime(value: 7, timescale: 1)) == nil, "the copy holds less than its header says")
+            #expect(packets.end == nil)
+        }
+    }
 }

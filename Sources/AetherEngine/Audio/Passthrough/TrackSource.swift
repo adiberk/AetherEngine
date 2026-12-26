@@ -21,8 +21,9 @@ protocol TrackSource: AnyObject, Sendable {
     func packet(from film: CMTime) -> TrackPacket?
     /// The packet after `packet` in the track's order; nil while the source has none yet.
     func packet(after packet: TrackPacket) -> TrackPacket?
-    /// Where the track's last packet starts, once the file has been read to its end; nil before, so a
-    /// source with nothing to give and no `end` reached is only waited for.
+    /// Where the track's last packet starts, once the file has been read to where it says it ends
+    /// (`Demuxer.isReadToItsEnd`); nil before, so a source with nothing to give and no `end` reached is
+    /// only waited for, and nil again if a packet past it comes after all.
     var end: CMTime? { get }
     /// What the source holds now, said on the film's ten-second line.
     var held: TrackPacketsHeld { get }
