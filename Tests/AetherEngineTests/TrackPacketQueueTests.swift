@@ -50,6 +50,22 @@ struct TrackPacketQueueTests {
         #expect(queue.packet(after: kept) != nil, "the chain still runs from what is kept")
     }
 
+    @Test("The track's end is its last packet once the file is read through; it stands across a seek, and a packet past it puts it off")
+    func theTracksEnd() {
+        let queue = Self.filled(seconds: 1)
+        #expect(queue.end == nil, "nothing more yet is not the end")
+        let before = queue.epoch
+        queue.fileEnded(epoch: before)
+        #expect(queue.end == Self.film(30 * 0.032))
+        queue.clear()
+        queue.fileEnded(epoch: queue.epoch)
+        #expect(queue.end == Self.film(30 * 0.032), "a read past the track's end, with no packet of it, moves nothing")
+        queue.add(Data([1]), film: Self.film(2), epoch: queue.epoch)
+        #expect(queue.end == nil)
+        queue.fileEnded(epoch: before)
+        #expect(queue.end == nil, "an end read before the seek is let go")
+    }
+
     @Test("A track nobody reads (muted while the film plays) is kept no further back than keptSpan, and reads on from its place")
     func anUnreadTrackIsBounded() throws {
         let queue = Self.filled(seconds: 120)

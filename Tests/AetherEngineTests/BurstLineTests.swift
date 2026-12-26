@@ -91,7 +91,7 @@ final class BurstLineTests: XCTestCase {
         mutating func play(_ seconds: TimeInterval) {
             let end = line.position + Carrier.frames(seconds)
             while line.position < end {
-                let piece = line.next()
+                guard let piece = line.next() else { return }
                 XCTAssertEqual(piece.start, line.carrier.frames(bytes: carrier.count), "a piece starts where the last ended")
                 XCTAssertGreaterThan(piece.bytes.count, 0)
                 carrier += piece.bytes

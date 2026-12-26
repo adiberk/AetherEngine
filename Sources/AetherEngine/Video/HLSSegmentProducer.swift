@@ -4943,6 +4943,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
             exitReason = .stopRequested
         }
 
+        if case .eof = exitReason { audioConfig?.passedThrough?.fileEnded(epoch: epoch) }
+
         // muxerFailed from a backpressure break is a wedge (host re-anchors) or a stop (teardown), not a real failure.
         if case .muxerFailed = exitReason {
             stateLock.lock()

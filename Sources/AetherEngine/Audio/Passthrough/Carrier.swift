@@ -29,6 +29,7 @@ struct Carrier: Equatable, Sendable {
     static let twoChannel = Carrier(channels: 2, multichannelContent: false, readsMaximumFirst: false, clearsChannelPreference: false,
                                     asksAgainWhileHeld: true, atmosBeforeRate: true,
                                     grantedChannels: 0...2, barredAfterAudioServerReset: false, runsInDefaultMode: false,
+                                    endsWithItsTrack: false,
                                     output: .renderer)
     /// Eight channels: TrueHD's standard carrier (one MAT frame every 20 ms), and DTS-HD's where the host
     /// asks it (each frame whole at FFmpeg's `dtshd_rate` 768000). Upstream's way, never heard here
@@ -36,6 +37,7 @@ struct Carrier: Equatable, Sendable {
     static let eightChannel = Carrier(channels: 8, multichannelContent: true, readsMaximumFirst: true, clearsChannelPreference: true,
                                       asksAgainWhileHeld: false, atmosBeforeRate: false,
                                       grantedChannels: 8...8, barredAfterAudioServerReset: true, runsInDefaultMode: true,
+                                      endsWithItsTrack: true,
                                       output: .outputUnit)
 
     let channels: Int
@@ -78,6 +80,12 @@ struct Carrier: Equatable, Sendable {
     /// as static, then silence (upstream issue 1302, a Samsung HW-Q990F, 2026-12-19). Two leave the mode
     /// as it is: their asks were heard working in movie playback.
     let runsInDefaultMode: Bool
+    /// Whether the stream ends with its track, on the last whole burst, and the output plays zeros from
+    /// there: eight, where the silence laid after a TrueHD title played to its end was heard as static
+    /// until the player left (2026-12-25), and zeros are silence to a receiver that decodes and to one that
+    /// doesn't. The next title then opens from rest. Two go on in the track's silence, which receivers were
+    /// heard decoding for minutes and into the next title.
+    let endsWithItsTrack: Bool
     let output: Output
 
     var bytesPerFrame: Int { channels * Self.bits / 8 }

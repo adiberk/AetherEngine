@@ -983,6 +983,7 @@ final class NativeAVPlayerHost {
                 // audio-only tail still ahead. Recover before `.ended` latches; it is terminal.
                 if await self.recoverFromPrematureEnd() { return }
                 guard self.sessionID == sid else { return }
+                self.passedThroughFilm?.titleEnded()
                 self.didReachEnd = true
             }
         }

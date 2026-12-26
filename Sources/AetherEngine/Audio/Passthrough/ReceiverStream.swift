@@ -75,6 +75,11 @@ enum ReceiverOutputAnswer: Equatable, Sendable {
 /// unsaid. An output that takes nothing, or whose clock stands, for `stuckAfter` fails the stream as a
 /// failed renderer does, so the title goes to decoded sound rather than playing silent.
 ///
+/// On a carrier that ends with its track (`Carrier.endsWithItsTrack`) the stream ends behind the track's last
+/// packet, or where the host says the title ended: the last burst whole, nothing handed after it, its
+/// output playing zeros on the same clock for the picture until it is closed. It never goes on from
+/// there: whatever plays next opens a stream of its own, from rest.
+///
 /// Counts what a listener can't see: the pieces and frames handed over, the looks that found less than
 /// a piece waiting (a starving feed is a hole), the flushes the system made, and the pieces laid as
 /// silence because the track's source had nothing where it should have played (dry). The session's own events
@@ -148,6 +153,7 @@ final class ReceiverStream: @unchecked Sendable {
     private var wasThin = false
     private var wasLate = false
     private var wasDry = false
+    private var endLogged = false
     private var openingOverTold = false
     /// Looks in a row that found the output taking nothing it was offered, or its clock standing.
     private var stalledLooks = 0
@@ -196,6 +202,16 @@ final class ReceiverStream: @unchecked Sendable {
         }
     }
     func mute(_ on: Bool) { word { $0.line.mute(on) } }
+    /// The title has played to its end: the stream ends here, or on a carrier that goes on past its track
+    /// holds in its silence.
+    func titleEnded() {
+        word {
+            $0.unplacedRun = nil
+            if $0.line.carrier.endsWithItsTrack { $0.line.end() } else { $0.line.hold() }
+        }
+    }
+    /// Whether the stream has ended with its track: no word changes it any more but a close.
+    var hasEnded: Bool { queue.sync { line.hasEnded } }
     /// Another track in the same silence, held: read from `source` from the next run. Its opening is
     /// told again once the stream is past it, as for any new track.
     func read(from source: any TrackSource) {
@@ -233,10 +249,10 @@ final class ReceiverStream: @unchecked Sendable {
         }
     }
 
-    /// A host's word, on the queue, unless the stream has closed.
+    /// A host's word, on the queue, unless the stream has closed or ended.
     private func word(_ change: (ReceiverStream) -> Void) {
         queue.sync {
-            guard !closed else { return }
+            guard !closed, !line.hasEnded else { return }
             change(self)
         }
     }
@@ -303,7 +319,7 @@ final class ReceiverStream: @unchecked Sendable {
         var took = false
         defer { stalled(wanted: wanted, took: took, clockMoved: clockMoved, at: clock) }
         let ahead = (owed.first?.start ?? line.position) - clock
-        let thin = counters.pieces > 0 && ahead < pieceFrames
+        let thin = counters.pieces > 0 && ahead < pieceFrames && !line.hasEnded
         if thin {
             counters.thin += 1
             if !wasThin {
@@ -312,9 +328,9 @@ final class ReceiverStream: @unchecked Sendable {
         }
         wasThin = thin
         while !owed.isEmpty || line.position < clock + leadFrames {
-            wanted = true
             let wasOwed = !owed.isEmpty
-            let piece = wasOwed ? owed.removeFirst() : line.next()
+            guard let piece = wasOwed ? owed.removeFirst() : line.next() else { return logTheEnd() }
+            wanted = true
             let refusedBefore = wasOwed && firstOwedRefused
             firstOwedRefused = false
             guard Self.mayHand(piece, at: clock) else {
@@ -346,6 +362,13 @@ final class ReceiverStream: @unchecked Sendable {
                 return
             }
         }
+    }
+
+    private func logTheEnd() {
+        guard !endLogged else { return }
+        endLogged = true
+        EngineLog.emit("[Passthrough] stream: the track has ended, its last burst whole at frame \(line.position); zeros from there",
+                       category: .engine)
     }
 
     private func countDry(_ piece: BurstLine.Piece) {

@@ -30,7 +30,7 @@ struct WholeBurstLaying: BurstLaying {
     private var silenceFrames: Int64 { carrier.frames(bytes: silence.count) }
 
     mutating func next(at position: Int64, anchor: BurstLine.Anchor?, muted: Bool, trackMayStart: Int64,
-                       reader: inout TrackReader) -> Laid {
+                       reader: inout TrackReader) -> Laid? {
         guard let anchor, !muted else {
             reader.stop(unplayed: read.first?.film, resumable: anchor == nil)
             forget()
@@ -46,6 +46,7 @@ struct WholeBurstLaying: BurstLaying {
             if !read.isEmpty { break }
             guard let packet = reader.next() else {
                 forget()
+                if reader.trackEnded, carrier.endsWithItsTrack { return nil }
                 return Laid(bytes: silence, dry: position >= trackMayStart)
             }
             pack(packet)
@@ -60,6 +61,9 @@ struct WholeBurstLaying: BurstLaying {
         let bytes = Int(room) * carrier.bytesPerFrame
         return Laid(bytes: room >= silenceCore ? silence.prefix(bytes) : Data(count: bytes))
     }
+
+    /// Every burst laid is whole already.
+    func lastBursts() -> [Data] { [] }
 
     private mutating func pack(_ packet: (film: Int64, data: Data)) {
         let packed = packet.data.withUnsafeBytes { packer.pack($0) }

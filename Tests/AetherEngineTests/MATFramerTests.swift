@@ -83,4 +83,31 @@ final class MATFramerTests: XCTestCase {
         XCTAssertEqual(read.faults, [])
         XCTAssertEqual(places[240] - places[239], 2560 + 66 * 64, accuracy: 64, "a unit's room more than the input timing alone gives")
     }
+
+    func testTheLastFrameIsPaddedOutWholeBehindItsLastUnit() throws {
+        var framer = MATFramer()
+        XCTAssertNil(framer.finish(), "no unit laid, no frame owed")
+        let units = Array(Self.segment(from: 1000, delay: 56).prefix(40))
+        var carrier = Data()
+        for unit in units {
+            for frame in unit.withUnsafeBytes({ framer.frames(from: $0) }) { carrier += IEC61937Packer.matBurst(frame) }
+        }
+        XCTAssertLessThan(BurstReader(carrier, on: .eightChannel).units.count, units.count, "units still in the frame gathering")
+        let last = try XCTUnwrap(framer.finish())
+        XCTAssertEqual(last.count, MATFramer.frameBytes)
+        XCTAssertEqual(last.suffix(16), carrier[(8 + MATFramer.frameBytes - 16)..<(8 + MATFramer.frameBytes)].swappedPairs, "its end code")
+        carrier += IEC61937Packer.matBurst(last)
+        let read = BurstReader(carrier, on: .eightChannel)
+        XCTAssertEqual(read.faults, [])
+        XCTAssertEqual(read.units, units, "every unit fed, and nothing after the last")
+    }
+}
+
+private extension Data {
+    /// The carrier's words back in the frame's byte order.
+    var swappedPairs: Data {
+        var out = Data(self)
+        for i in stride(from: 0, to: out.count - 1, by: 2) { out.swapAt(i, i + 1) }
+        return out
+    }
 }

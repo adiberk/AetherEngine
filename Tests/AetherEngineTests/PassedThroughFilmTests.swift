@@ -28,7 +28,7 @@ struct PassedThroughFilmTests {
             get { lock.withLock { _opensFromRest } }
             set { lock.withLock { _opensFromRest = newValue } }
         }
-        func opensFromRest(on shape: Carrier) -> Bool { opensFromRest }
+        func opensFromRest(on shape: Carrier) -> Bool { opensFromRest || hasEnded }
         var opensWaiting: Int { lock.withLock { answers.count } }
         private func say(_ word: String) { lock.withLock { _words.append(word) } }
 
@@ -53,6 +53,13 @@ struct PassedThroughFilmTests {
             say("run \(CMTimeGetSeconds(film))@\(CMTimeGetSeconds(hostTime))")
         }
         func hold() { say("hold") }
+        func titleEnded() { say("title ended") }
+        private var _hasEnded = false
+        /// Whether its stream has ended with its track, as the test sets it.
+        var hasEnded: Bool {
+            get { lock.withLock { _hasEnded } }
+            set { lock.withLock { _hasEnded = newValue } }
+        }
         func mute(_ on: Bool) { say("mute \(on)") }
         func setLipSync(_ offset: CMTime) { say("lip \(CMTimeGetSeconds(offset))") }
         var losesNothingFrom: CMTime? { nil }
@@ -218,6 +225,42 @@ struct PassedThroughFilmTests {
         try await waitFor { rig.sound.opensWaiting == 1 }
         #expect(!rig.film.playAsked())
         #expect(rig.sound.words == ["open", "run 0.0@100.0", "hold", "open"])
+    }
+
+    @Test("A title played to its end ends its stream, and the next one's load gets its fresh start")
+    func theNextTitleAfterANaturalEndOpensFromRest() async throws {
+        let rig = try await Self.playing()
+        rig.film.pictureMoved(Self.at(0, host: 100), road: "the test")
+        rig.film.titleEnded()
+        #expect(rig.sound.words == ["open", "run 0.0@100.0", "title ended"])
+        rig.sound.hasEnded = true
+        rig.film.nextTitle()
+        #expect(rig.film.opensFromRest(Self.track(), asked: Self.asked))
+        rig.film.load(Self.track(), asked: Self.asked)
+        try await waitFor { rig.sound.opensWaiting == 1 }
+        #expect(rig.sound.words.last == "open")
+    }
+
+    @Test("A seek back from past the track's end, the picture still playing, passes the title through again; one past it doesn't")
+    func aSeekBackFromPastTheTracksEnd() async throws {
+        let rig = Rig()
+        let store = TrackPacketStore()
+        store.add(Data([1]), film: CMTime(value: 60, timescale: 1), segment: 15, epoch: 1)
+        store.fileEnded(epoch: 1)
+        rig.film.load(PassedThroughTrack(track: Self.track().track, format: .dolbyDigitalPlus, packets: store), asked: Self.asked)
+        try await waitFor { rig.sound.opensWaiting == 1 }
+        rig.sound.answer(Self.sends)
+        try await waitFor { rig.film.pictureClock != nil }
+        rig.sound.hasEnded = true
+        rig.film.seekAsked()
+        rig.reading = Self.at(70, host: 104)
+        rig.film.seekLanded()
+        #expect(rig.orders.isEmpty, "past the track's end there is no sound to bring back")
+        rig.film.seekAsked()
+        rig.reading = Self.at(40, host: 105)
+        rig.film.seekLanded()
+        #expect(rig.orders == [.passThroughAgain])
+        #expect(rig.film.isReturning)
     }
 
     @Test("A title with nothing passed through ends the last stream before its decoded sound plays")

@@ -197,6 +197,32 @@ final class ReceiverSoundTests: XCTestCase {
         await close(sound)
     }
 
+    /// A TrueHD title that played to its end: its stream has ended and never goes on, whoever asks next (the
+    /// next title, another sound track, the title again from a seek back): it is closed, the carrier given
+    /// back, and the open gets an output of its own behind the reset, its opening told.
+    func testAnOpenAfterANaturalEndIsFromRest() async {
+        let sound = sound()
+        _ = await open(sound, Self.trueHD)
+        XCTAssertFalse(sound.hasEnded)
+        XCTAssertFalse(sound.opensFromRest(on: .eightChannel), "its own stream goes on")
+        sound.titleEnded()
+        XCTAssertTrue(sound.hasEnded)
+        XCTAssertTrue(sound.opensFromRest(on: .eightChannel), "so the load gets its fresh start")
+        let (kept, asked) = (kept, asked)
+        let next = Task { await sound.open(Self.trueHD, source: ClipSource(), asked: asked) { kept.hear($0) } }
+        playOut(kept.outputs[0])
+        _ = await next.value
+        XCTAssertEqual(kept.outputs.count, 2)
+        XCTAssertEqual(reset.runs, 2)
+        let after = steps(from: "output stopped")
+        XCTAssertEqual(Array(after.prefix(2)), ["output stopped", Self.givenBack])
+        XCTAssertEqual(after.filter { $0.hasPrefix("reset") || $0.hasPrefix("output ") }, ["output stopped", "reset 8", "output 8"])
+        XCTAssertFalse(kept.twoAtOnce)
+        XCTAssertFalse(sound.hasEnded)
+        XCTAssertEqual(kept.heard, [], "closed for the open, not failed under it")
+        await close(sound)
+    }
+
     /// An open said now opens from rest unless the player's own stream is open with no close said since
     /// its open: another player's stream, or a close said and not yet run, opens from rest; off HDMI no
     /// reset runs, so nothing opens from rest.

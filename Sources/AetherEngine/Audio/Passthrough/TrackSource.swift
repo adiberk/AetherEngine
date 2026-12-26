@@ -17,10 +17,13 @@ struct TrackPacket: Equatable, Sendable {
 /// another thread keeps its own lock.
 protocol TrackSource: AnyObject, Sendable {
     /// The first packet starting at or after `film`; nil while the source has none there (not read
-    /// yet, a stall, the track's end).
+    /// yet, a stall, the track's end: `end` tells the last from the others).
     func packet(from film: CMTime) -> TrackPacket?
     /// The packet after `packet` in the track's order; nil while the source has none yet.
     func packet(after packet: TrackPacket) -> TrackPacket?
+    /// Where the track's last packet starts, once the file has been read to its end; nil before, so a
+    /// source with nothing to give and no `end` reached is only waited for.
+    var end: CMTime? { get }
     /// What the source holds now, said on the film's ten-second line.
     var held: TrackPacketsHeld { get }
 }
@@ -55,6 +58,8 @@ struct TrackReader {
     private var last: TrackPacket?
     /// Where the track stopped at the last hold: the first of its packets not laid.
     private var stoppedAt: Int64?
+    /// Whether the last packet asked for was past the track's end (`TrackSource.end`): none will come.
+    private(set) var trackEnded = false
 
     init(_ source: any TrackSource) {
         self.source = source
@@ -94,7 +99,10 @@ struct TrackReader {
     /// yet (or answers a new read with one before the time asked), which leaves the read.
     mutating func next() -> (film: Int64, data: Data)? {
         let packet = last.map(source.packet(after:)) ?? source.packet(from: Carrier.time(start))
+        trackEnded = false
         guard let packet, last != nil || Carrier.frames(packet.film) >= start else {
+            let asked = last.map { Carrier.frames($0.film) } ?? start
+            trackEnded = packet == nil && source.end.map { asked >= Carrier.frames($0) } ?? false
             following = nil
             return nil
         }

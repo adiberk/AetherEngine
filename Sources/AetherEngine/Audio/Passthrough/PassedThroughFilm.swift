@@ -35,9 +35,9 @@ final class PassedThroughFilm {
         case decode(AudioPassthroughRefusal)
         /// Reload the title at its place, passed through: the output is back (the sound leaves by HDMI
         /// again after it went to decoded sound for that, or the app or an interruption gave the output
-        /// back), once the route and the display have stayed back (`OutputReturnWatch`); a return that
-        /// cannot wait them out is said back (`returnFailed`). Its stream opens from rest in that reload,
-        /// as a start's does.
+        /// back), once the route and the display have stayed back (`OutputReturnWatch`; a return that
+        /// cannot wait them out is said back, `returnFailed`), or a seek came back from past the end of a
+        /// stream that ended with its track. Its stream opens from rest in that reload, as a start's does.
         case passThroughAgain
     }
 
@@ -268,11 +268,29 @@ final class PassedThroughFilm {
     func seekLanded() {
         guard seeking else { return }
         seeking = false
+        guard !sound.hasEnded else { return landedAfterTheEnd() }
         pictureMayMove(road: "the seek's landing")
     }
 
-    /// A pause, a held skip, a scrub, a seek's start, a stall, the title's end: silence from the next
-    /// burst that can still change.
+    /// A seek landed on a stream that has ended with its track, the picture still playing (a picture that
+    /// outlasts its sound): back before the track's end, the title is reloaded at its place, so its sound
+    /// opens from rest; past it, there is no sound to play.
+    private func landedAfterTheEnd() {
+        guard phase == .open, let film = picture()?.film, let end = packets?.end, CMTimeCompare(film, end) < 0 else { return }
+        EngineLog.emit("[Passthrough] a seek back from past the track's end: the title is to be passed through again at its place",
+                       category: .engine)
+        passThroughAgain()
+    }
+
+    /// The title has played to its end, and nothing brings its picture back: the stream ends with it.
+    func titleEnded() {
+        running = false
+        guard phase == .open else { return }
+        sound.titleEnded()
+    }
+
+    /// A pause, a held skip, a scrub, a seek's start, a stall: silence from the next burst that can still
+    /// change.
     func held() {
         running = false
         guard phase == .open else { return }
@@ -336,6 +354,10 @@ final class PassedThroughFilm {
         }
         EngineLog.emit("[Passthrough] the output is back, seen by \(road): the title is to be passed through again once the "
                        + "route and the display have stayed back", category: .engine)
+        passThroughAgain()
+    }
+
+    private func passThroughAgain() {
         decodedForTheRoute = false
         phase = .returning
         running = false

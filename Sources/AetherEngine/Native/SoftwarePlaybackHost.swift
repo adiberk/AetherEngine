@@ -2032,6 +2032,7 @@ final class SoftwarePlaybackHost {
         guard !stopRequested, let aOut = audioOutput else { return }
         aOut.pause(notAfter: latest)
         rate = 0
+        passedThroughFilm?.titleEnded()
         EngineLog.emit(
             "[SWHost] end of media: clock parked at "
             + "\(String(format: "%.3f", aOut.currentTimeSeconds))s",
@@ -4398,6 +4399,7 @@ final class SoftwarePlaybackHost {
                         guard aOut.enqueue(sampleBuffer: buf, ifEpoch: audioEpochBeforeRead) else { break }
                     }
                 }
+                passedThroughPackets?.fileEnded(epoch: passedEpochBeforeRead)
                 releaseRebufferHold("end of media, nothing left to rebuffer from")
                 waitForRenderer(.drainAll)
                 guard admitsRead(genBeforeRead) else { return !stopRequested() }

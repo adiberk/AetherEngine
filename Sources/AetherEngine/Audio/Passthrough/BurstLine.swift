@@ -46,6 +46,8 @@ struct BurstLine {
     private var muted = false
     private var laying: any BurstLaying
     private var reader: TrackReader
+    /// The last bursts to lay once the line has ended; nil while it goes on.
+    private var ending: [Data]?
 
     /// A stream of `source`'s track that opens with `silence` for at least `opening` seconds
     /// (`OpeningSilence`).
@@ -94,9 +96,29 @@ struct BurstLine {
     }
 
     /// The next piece: a whole burst, a silent burst cut short after its payload so the track's lands
-    /// on its place, or the zeros of less than that.
-    mutating func next() -> Piece {
-        let laid = laying.next(at: position, anchor: anchor, muted: muted, trackMayStart: trackMayStart, reader: &reader)
+    /// on its place, or the zeros of less than that; nil once the line has ended and its last burst is laid.
+    mutating func next() -> Piece? {
+        if ending == nil {
+            if let laid = laying.next(at: position, anchor: anchor, muted: muted, trackMayStart: trackMayStart, reader: &reader) {
+                return piece(laid)
+            }
+            end()
+        }
+        guard let last = ending?.first else { return nil }
+        ending?.removeFirst()
+        return piece(Laid(bytes: last))
+    }
+
+    /// The line ends where it is, for good: the burst gathering is made whole and nothing is laid after it.
+    /// A line whose carrier ends with its track (`Carrier.endsWithItsTrack`) ends by itself behind the
+    /// track's last unit.
+    mutating func end() {
+        if ending == nil { ending = laying.lastBursts() }
+    }
+
+    var hasEnded: Bool { ending != nil }
+
+    private mutating func piece(_ laid: Laid) -> Piece {
         let piece = Piece(start: position, bytes: laid.bytes, frames: carrier.frames(bytes: laid.bytes.count), dry: laid.dry)
         position += piece.frames
         return piece
@@ -111,9 +133,12 @@ struct BurstLine {
 protocol BurstLaying {
     /// The piece starting at `position`: the track, read through `reader`, where `anchor` places it
     /// (never before `trackMayStart`), else silence; muted or held, silence, and the reader told the
-    /// track stopped. `dry` when the track should have played and the source had nothing.
+    /// track stopped. `dry` when the track should have played and the source had nothing yet. Nil when the
+    /// track has ended and the line ends with it.
     mutating func next(at position: Int64, anchor: BurstLine.Anchor?, muted: Bool, trackMayStart: Int64,
-                       reader: inout TrackReader) -> Laid
+                       reader: inout TrackReader) -> Laid?
+    /// What must still be laid for the last burst to be whole; nothing is asked after it.
+    mutating func lastBursts() -> [Data]
 }
 
 /// What a laying lays: the bytes, and whether they are silence for want of the track.

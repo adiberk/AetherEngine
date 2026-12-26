@@ -430,4 +430,17 @@ struct TrackPacketStoreTests {
         #expect(film.store.packet(from: Film.at(604))?.data.first == 1)
         for index in 151...160 { #expect(film.holds(index), "segment \(index) was let go") }
     }
+
+    @Test("The track's end is the last packet of the producer that read the file through; a producer that read none of it, or a packet past it, says otherwise")
+    func theTracksEnd() {
+        let store = TrackPacketStore()
+        Self.fill(store, segment: 0, fromMs: 0, toMs: 4000)
+        #expect(store.end == nil, "nothing more yet is not the end")
+        store.fileEnded(epoch: 2)
+        #expect(store.end == nil, "a producer that began past the track's end doesn't know where it is")
+        store.fileEnded(epoch: 1)
+        #expect(store.end == Self.film(3968))
+        Self.fill(store, segment: 1, fromMs: 4000, toMs: 5000, epoch: 3)
+        #expect(store.end == nil, "a file read further has its end further on")
+    }
 }

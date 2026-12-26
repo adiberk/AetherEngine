@@ -40,5 +40,6 @@ struct PassedThroughProducerTests {
         }
         #expect(count == 249, "\(count) packets; gaps: \(gaps)")
         #expect(abs(CMTimeGetSeconds(packet.film) - 7.968) < 0.05)
+        try await waitFor { passed.packets.end == packet.film }
     }
 }

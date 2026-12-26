@@ -25,6 +25,7 @@ final class TrackPacketQueue: TrackSource, @unchecked Sendable {
     private var packets: [TrackPacket] = []
     private var nextOrder = 0
     private var _epoch: UInt64 = 0
+    private var _end: CMTime?
 
     /// Moved by every `clear`: read before a packet is read, handed back with it.
     var epoch: UInt64 { lock.withLock { _epoch } }
@@ -37,12 +38,22 @@ final class TrackPacketQueue: TrackSource, @unchecked Sendable {
             guard epoch == _epoch else { return }
             packets.append(TrackPacket(film: film, order: nextOrder, data: data))
             nextOrder += 1
+            if let end = _end, CMTimeCompare(film, end) > 0 { _end = nil }
             let oldest = CMTimeSubtract(film, Self.keptSpan)
             packets.removeFirst(packets.prefix { CMTimeCompare($0.film, oldest) < 0 }.count)
         }
     }
 
-    /// A seek: nothing read for the old place is kept.
+    /// The demux loop read the file to its end, its read begun under `epoch`: the newest packet is the
+    /// track's last. Said with none kept (a seek past the track's end), what was known stands.
+    func fileEnded(epoch: UInt64) {
+        lock.withLock {
+            guard epoch == _epoch, let last = packets.last else { return }
+            _end = last.film
+        }
+    }
+
+    /// A seek: nothing read for the old place is kept (where the track ends is the file's, and stays).
     func clear() {
         lock.withLock {
             _epoch &+= 1
@@ -55,6 +66,8 @@ final class TrackPacketQueue: TrackSource, @unchecked Sendable {
     }
 
     // MARK: - The stream
+
+    var end: CMTime? { lock.withLock { _end } }
 
     func packet(from film: CMTime) -> TrackPacket? {
         lock.withLock { packets.first { CMTimeCompare($0.film, film) >= 0 } }

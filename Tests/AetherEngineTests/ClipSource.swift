@@ -9,6 +9,7 @@ final class ClipSource: TrackSource, @unchecked Sendable {
     private let lock = NSLock()
     /// Each packet at its place on the film's clock, in carrier frames, by place and then order.
     private var packets: [(film: Int64, order: Int, data: Data)] = []
+    private var fileEnded = false
 
     init(_ packets: [(film: Int64, data: Data)] = []) {
         add(packets)
@@ -21,6 +22,11 @@ final class ClipSource: TrackSource, @unchecked Sendable {
             packets.sort { ($0.film, $0.order) < ($1.film, $1.order) }
         }
     }
+
+    /// The file is read to its end: the last packet held is the track's last.
+    func endFile() { lock.withLock { fileEnded = true } }
+
+    var end: CMTime? { lock.withLock { fileEnded ? packets.last.map { Carrier.time($0.film) } : nil } }
 
     func packet(from film: CMTime) -> TrackPacket? {
         let from = Carrier.frames(film)

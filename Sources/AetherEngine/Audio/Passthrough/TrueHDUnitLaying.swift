@@ -8,7 +8,8 @@ import Foundation
 /// after the last (`MATFramer.follows()`). Inside the track each unit follows the last, whatever its stamp (a file's
 /// are to the millisecond, more than half a unit); the track is left only where its place and the
 /// line's part by more than `PassthroughClock.tolerance`, and joined again as after silence. The track
-/// is read a packet ahead of where it plays, and split into its units as it is read.
+/// is read a packet ahead of where it plays, and split into its units as it is read. Behind the track's
+/// last unit the line ends: no silent unit follows it, and the MAT frame it stands in is padded out.
 ///
 /// Laid on TrueHD's standard carrier (`Carrier.eightChannel`): a MAT frame every 20 ms, each unit with
 /// its standard room, whose 24.576 Mbit/s is what TrueHD's peak rate (18 Mbit/s) is defined against,
@@ -36,10 +37,10 @@ struct TrueHDUnitLaying: BurstLaying {
     }
 
     mutating func next(at position: Int64, anchor: BurstLine.Anchor?, muted: Bool, trackMayStart: Int64,
-                       reader: inout TrackReader) -> Laid {
+                       reader: inout TrackReader) -> Laid? {
         var wasDry = false
         while finished.isEmpty {
-            let unit = nextUnit(anchor: anchor, muted: muted, trackMayStart: trackMayStart, reader: &reader)
+            guard let unit = nextUnit(anchor: anchor, muted: muted, trackMayStart: trackMayStart, reader: &reader) else { return nil }
             wasDry = wasDry || dry
             finished += unit.withUnsafeBytes { framer.frames(from: $0) }
             slot += Self.unitFrames
@@ -47,7 +48,13 @@ struct TrueHDUnitLaying: BurstLaying {
         return Laid(bytes: IEC61937Packer.matBurst(finished.removeFirst()), dry: wasDry)
     }
 
-    private mutating func nextUnit(anchor: BurstLine.Anchor?, muted: Bool, trackMayStart: Int64, reader: inout TrackReader) -> Data {
+    mutating func lastBursts() -> [Data] {
+        defer { finished.removeAll() }
+        return (finished + [framer.finish()].compactMap { $0 }).map(IEC61937Packer.matBurst)
+    }
+
+    /// The unit at `slot`: the track's or a silent one; nil behind the track's last.
+    private mutating func nextUnit(anchor: BurstLine.Anchor?, muted: Bool, trackMayStart: Int64, reader: inout TrackReader) -> Data? {
         dry = false
         guard let anchor, !muted else {
             reader.stop(unplayed: read.first?.film, resumable: anchor == nil)
@@ -72,6 +79,7 @@ struct TrueHDUnitLaying: BurstLaying {
             framer.follows()
             return lay()
         }
+        if read.isEmpty, reader.trackEnded { return nil }
         dry = read.isEmpty && slot >= trackMayStart
         return silenceUnit()
     }

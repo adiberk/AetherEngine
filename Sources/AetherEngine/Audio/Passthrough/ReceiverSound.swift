@@ -33,8 +33,13 @@ protocol PassedThroughSound: AnyObject, Sendable {
     /// The film is at `film` at `hostTime` (a start, a resume, a seek's landing). A run whose host time
     /// is earlier than `losesNothingFrom` loses the difference, laid as silence and counted.
     func run(film: CMTime, atHostTime hostTime: CMTime)
-    /// Silence from the next burst that can still change: a pause, a seek, a stall, a title's end.
+    /// Silence from the next burst that can still change: a pause, a seek, a stall.
     func hold()
+    /// The title has played to its end (`ReceiverStream.titleEnded()`).
+    func titleEnded()
+    /// Whether the stream open has ended with its track: nothing plays in it again, so what plays next
+    /// needs it closed first. False with no stream open.
+    var hasEnded: Bool { get }
     /// The track's silence in its place while the film's time goes on.
     func mute(_ on: Bool)
     /// The lip-sync offset, added to every anchor from the next run: positive puts the sound later.
@@ -102,6 +107,8 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
     }
     func run(film: CMTime, atHostTime hostTime: CMTime) { line.run(film: film, atHostTime: hostTime, caller: caller) }
     func hold() { line.hold(caller: caller) }
+    func titleEnded() { line.stream(of: caller)?.titleEnded() }
+    var hasEnded: Bool { line.stream(of: caller)?.hasEnded ?? false }
     func mute(_ on: Bool) { line.mute(on, caller: caller) }
     func setLipSync(_ offset: CMTime) { line.setLipSync(offset, caller: caller) }
     var losesNothingFrom: CMTime? { line.losesNothingFrom(caller: caller) }
@@ -121,9 +128,9 @@ final class ReceiverSound: PassedThroughSound, @unchecked Sendable {
 ///
 /// The stream's life is its player's: a caller's stream stays open through a pause of any length, a
 /// seek, a stall, the next title and another track of its carrier's shape (`AudioPassthrough.carrier(for:)`); a track of
-/// the other shape, or another caller's open, ends it on a whole burst,
-/// gives the carrier back and opens from rest behind the reset, by rule, so a rate asked away and back
-/// and whatever else the receiver heard between players never matter. A caller's close ends only its
+/// the other shape, another caller's open, or any open once the stream has ended with its track, ends it on a
+/// whole burst, gives the carrier back and opens from rest behind the reset, by rule, so a rate asked away and
+/// back and whatever else the receiver heard between players never matter. A caller's close ends only its
 /// own stream, and cancels only its own opens said before it, so the order a close and another caller's
 /// open are said in never decides what plays. Its changes are turns (`TurnLine`), handed over at the
 /// call, so the order said is the order run, and each run to its end before the next, so two streams
@@ -225,14 +232,15 @@ final class ReceiverLine: @unchecked Sendable {
 
     /// Whether an open `caller` said now of a track riding `shape` would open from rest behind the reset,
     /// read as its turn (`opening`) will decide it: unless a stream of the caller's own is open on that
-    /// shape with no close said since its last open, it opens from rest (a stream on another shape ends
-    /// first), and the reset runs while the sound leaves by HDMI.
+    /// shape, not ended with its track, with no close said since its last open, it opens from rest (a
+    /// stream on another shape ends first), and the reset runs while the sound leaves by HDMI.
     func opensFromRest(caller: Int, on shape: Carrier) -> Bool {
-        let goesOn = lock.withLock { () -> Bool in
-            guard let opened, opened.caller == caller, opened.silence.carrier == shape else { return false }
-            return (closedThrough[caller] ?? 0) < opened.openSaid
+        let open = lock.withLock { () -> ReceiverStream? in
+            guard let opened, opened.caller == caller, opened.silence.carrier == shape,
+                  (closedThrough[caller] ?? 0) < opened.openSaid else { return nil }
+            return opened.stream
         }
-        return !goesOn && carrier.leavesByHDMI
+        return (open?.hasEnded ?? true) && carrier.leavesByHDMI
     }
 
     func run(film: CMTime, atHostTime hostTime: CMTime, caller: Int) {
@@ -314,7 +322,8 @@ final class ReceiverLine: @unchecked Sendable {
             return sent
         }
         if let current = lock.withLock({ opened }) {
-            if current.caller == caller, current.silence.carrier == silence.carrier {
+            let ended = current.stream.hasEnded
+            if current.caller == caller, current.silence.carrier == silence.carrier, !ended {
                 if case .refused(let why) = carrier.hold(silence.carrier) {
                     stopAndGiveBack(current, "the carrier was refused for the next track")
                     return .decodes(why)
@@ -323,10 +332,11 @@ final class ReceiverLine: @unchecked Sendable {
                 EngineLog.emit("[Passthrough] the stream goes on into the next \(format.rawValue) track", category: .engine)
                 return sent
             }
-            // Another player's stream, or this player's on another shape (a channel count changed under
-            // live bursts is the rate's case again): it ends first, and this one opens from rest.
-            await endTheStream(for: caller, current.caller == caller ? "the next track rides another carrier"
-                                                                     : "another player opens its own stream")
+            // Another player's stream, this player's on another shape (a channel count changed under live
+            // bursts is the rate's case again), or one that has ended with its track: it ends first, and
+            // this one opens from rest.
+            await endTheStream(for: caller, current.caller != caller ? "another player opens its own stream"
+                                            : ended ? "the last track has ended" : "the next track rides another carrier")
         }
         if let refused = carrier.refusal(before: silence.carrier) {
             giveBackCarrier("the carrier was refused before anything was asked")

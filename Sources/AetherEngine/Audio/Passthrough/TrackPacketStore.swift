@@ -74,8 +74,11 @@ final class TrackPacketStore: TrackSource, @unchecked Sendable {
     private var heldBytes = 0
     /// Where the stream last read: the time a read asked from, or the packet it read on from.
     private var readAt: CMTime?
-    /// The film's time of the last packet added.
+    /// The film's time of the last packet added, and the producer that added it.
     private var newest: CMTime?
+    private var newestEpoch: UInt64?
+    /// Where the track's last packet starts, once a producer has read the file to its end.
+    private var _end: CMTime?
 
     /// What the store holds now, for the film's ten-second line.
     var held: TrackPacketsHeld {
@@ -110,7 +113,18 @@ final class TrackPacketStore: TrackSource, @unchecked Sendable {
             heldBytes += data.count
             nextOrder += 1
             newest = film
+            newestEpoch = epoch
+            if let end = _end, CMTimeCompare(film, end) > 0 { _end = nil }
             segments[segment] = kept
+        }
+    }
+
+    /// The producer of `epoch` read the file to its end: the last packet it added is the track's last. One
+    /// that added none (it began past the track's end) says nothing of where that is.
+    func fileEnded(epoch: UInt64) {
+        lock.withLock {
+            guard epoch == newestEpoch else { return }
+            _end = newest
         }
     }
 
@@ -154,6 +168,8 @@ final class TrackPacketStore: TrackSource, @unchecked Sendable {
             heldBytes = 0
             readAt = nil
             newest = nil
+            newestEpoch = nil
+            _end = nil
         }
     }
 
@@ -211,6 +227,8 @@ final class TrackPacketStore: TrackSource, @unchecked Sendable {
     }
 
     // MARK: - The stream
+
+    var end: CMTime? { lock.withLock { _end } }
 
     func packet(from film: CMTime) -> TrackPacket? {
         lock.withLock {

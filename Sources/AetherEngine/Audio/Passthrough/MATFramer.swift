@@ -87,6 +87,17 @@ struct MATFramer {
         return done
     }
 
+    /// The frame gathering, padded to its end, so the last unit laid is whole on the carrier; nil when it
+    /// holds no unit. Nothing is laid after it.
+    mutating func finish() -> Data? {
+        guard filled > Self.start.count else { return nil }
+        for (at, bytes) in Self.codes[code...] {
+            frame.replaceSubrange(at..<(at + bytes.count), with: bytes)
+        }
+        filled = 0
+        return Data(frame)
+    }
+
     private static func samples(majorSync unit: ArraySlice<UInt8>) -> Int? {
         let u = Array(unit)
         guard u.count > 9, u[4] == 0xF8, u[5] == 0x72, u[6] == 0x6F else { return nil }
